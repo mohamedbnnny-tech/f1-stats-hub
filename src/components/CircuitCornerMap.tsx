@@ -1,12 +1,17 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
+import { motion } from "framer-motion";
 import {
+  Box,
   ChevronLeft,
   ChevronRight,
   Compass,
   Loader2,
   MapPin,
+  Pause,
+  Play,
+  RotateCcw,
 } from "lucide-react";
 import { formatLapTime } from "@/lib/formatters";
 import {
@@ -24,25 +29,41 @@ interface CircuitCornerMapProps {
   circuitName?: string | null;
 }
 
-type ColorMode = "speed" | "pedals" | "gear";
+type ColorMode = "speed" | "sectors" | "pedals" | "gear";
 type InspectorTab = "corners" | "braking";
+type CameraMode = "cinematic" | "flat";
 
 const SVG_W = 800;
 const SVG_H = 480;
 
+function getSectorForPct(
+  pct: number,
+  cutoffs: { s1End: number; s2End: number }
+): 1 | 2 | 3 {
+  if (pct <= cutoffs.s1End) return 1;
+  if (pct <= cutoffs.s2End) return 2;
+  return 3;
+}
+
+function getSectorColor(sector: 1 | 2 | 3): string {
+  if (sector === 1) return "#ff4d45";
+  if (sector === 2) return "#38bdf8";
+  return "#facc15";
+}
+
 function getSpeedColor(speed: number): string {
-  if (speed < 95) return "#f43f5e"; // Slow hairpin
-  if (speed < 145) return "#f97316"; // Low-medium
-  if (speed < 200) return "#eab308"; // Medium corner
-  if (speed < 260) return "#22c55e"; // Fast sweeper
-  return "#06b6d4"; // Straight / flat-out
+  if (speed < 95) return "#f43f5e";
+  if (speed < 145) return "#f97316";
+  if (speed < 200) return "#eab308";
+  if (speed < 260) return "#22c55e";
+  return "#06b6d4";
 }
 
 function getPedalColor(throttle: number, brake: number): string {
-  if (brake >= 10) return "#e10600"; // Braking
-  if (throttle >= 85) return "#22c55e"; // Full throttle
-  if (throttle >= 25) return "#10b981"; // Partial throttle
-  return "#f59e0b"; // Coast / trail
+  if (brake >= 10) return "#e10600";
+  if (throttle >= 85) return "#22c55e";
+  if (throttle >= 25) return "#10b981";
+  return "#f59e0b";
 }
 
 function getGearColor(gear: number): string {
@@ -91,8 +112,9 @@ function findClosestComparePoint(
 }
 
 /**
- * Interactive Circuit Corner & Braking Zone Map powered by OpenF1
- * `/v1/location` and `/v1/car_data` telemetry.
+ * Cinematic Interactive Circuit Corner & Braking Zone Map powered by OpenF1
+ * `/v1/location` and `/v1/car_data` telemetry. Includes 2.5D broadcast camera
+ * perspective, live lap replay with trailing wake, and corner/braking inspection.
  */
 export function CircuitCornerMap({
   sessionKey,
@@ -111,14 +133,19 @@ export function CircuitCornerMap({
   const [compareDriver, setCompareDriver] = useState<number | "none">("none");
 
   const [colorMode, setColorMode] = useState<ColorMode>("speed");
+  const [cameraMode, setCameraMode] = useState<CameraMode>("cinematic");
   const [showBrakingZones, setShowBrakingZones] = useState(true);
   const [showCornerApexes, setShowCornerApexes] = useState(true);
+  const [showDrsZones, setShowDrsZones] = useState(true);
   const [inspectorTab, setInspectorTab] = useState<InspectorTab>("corners");
 
   const [selectedCornerId, setSelectedCornerId] = useState<string | null>(null);
   const [selectedBrakingId, setSelectedBrakingId] = useState<string | null>(null);
   const [hoveredIndex, setHoveredIndex] = useState<number | null>(null);
-  const [scrubIndex, setScrubIndex] = useState<number | null>(null);
+  const [scrubIndex, setScrubIndex] = useState<number>(0);
+
+  const [isPlaying, setIsPlaying] = useState(false);
+  const [playbackSpeed, setPlaybackSpeed] = useState<1 | 2>(1);
 
   const svgRef = useRef<SVGSVGElement | null>(null);
 
@@ -203,8 +230,9 @@ export function CircuitCornerMap({
         setMapState({ key: currentKey, data: payload, error: null });
         setSelectedCornerId(payload.corners[0]?.id ?? null);
         setSelectedBrakingId(payload.corners[0]?.brakingZoneId ?? null);
-        setScrubIndex(payload.corners[0]?.pointIndex ?? 0);
+        setScrubIndex(0);
         setHoveredIndex(null);
+        setIsPlaying(false);
       })
       .catch((err: unknown) => {
         if ((err as { name?: string }).name === "AbortError") return;
@@ -225,23 +253,52 @@ export function CircuitCornerMap({
   const corners = useMemo(() => data?.corners ?? [], [data]);
   const brakingZones = useMemo(() => data?.brakingZones ?? [], [data]);
 
-  const activeCorner =
-    corners.find((c) => c.id === selectedCornerId) ?? corners[0] ?? null;
-  const activeBrakingZone =
-    brakingZones.find((bz) => bz.id === selectedBrakingId) ??
-    (activeCorner?.brakingZoneId
-      ? brakingZones.find((bz) => bz.id === activeCorner.brakingZoneId) ?? null
-      : null);
+  // Live Lap Replay Timer
+  useEffect(() => {
+    if (!isPlaying || points.length < 2) return;
+    const intervalMs = playbackSpeed === 2 ? 32 : 64;
+    const timer = window.setInterval(() => {
+      setScrubIndex((prev) => (prev + 1 >= points.length ? 0 : prev + 1));
+    }, intervalMs);
+    return () => window.clearInterval(timer);
+  }, [isPlaying, playbackSpeed, points.length]);
 
   const clampedScrub =
     points.length > 0
-      ? Math.min(points.length - 1, Math.max(0, scrubIndex ?? 0))
+      ? Math.min(points.length - 1, Math.max(0, scrubIndex))
       : 0;
   const activeTrackIndex =
     hoveredIndex !== null && hoveredIndex < points.length
       ? hoveredIndex
       : clampedScrub;
   const activePoint = points[activeTrackIndex];
+
+  // During playback, highlight nearest corner automatically if within 4 samples
+  const nearbyCorner = useMemo(() => {
+    if (corners.length === 0) return null;
+    let best: CircuitCorner | null = null;
+    let bestDist = Infinity;
+    for (const c of corners) {
+      const dist = Math.abs(c.pointIndex - activeTrackIndex);
+      if (dist <= 5 && dist < bestDist) {
+        best = c;
+        bestDist = dist;
+      }
+    }
+    return best;
+  }, [corners, activeTrackIndex]);
+
+  const activeCorner =
+    (isPlaying && nearbyCorner) ||
+    corners.find((c) => c.id === selectedCornerId) ||
+    corners[0] ||
+    null;
+
+  const activeBrakingZone =
+    brakingZones.find((bz) => bz.id === selectedBrakingId) ??
+    (activeCorner?.brakingZoneId
+      ? brakingZones.find((bz) => bz.id === activeCorner.brakingZoneId) ?? null
+      : null);
 
   const activeComparePoint = useMemo(
     () => findClosestComparePoint(data?.comparePoints ?? null, activePoint),
@@ -265,6 +322,89 @@ export function CircuitCornerMap({
     );
   }, [points]);
 
+  // Compute S1 / S2 / S3 track percentage cutoffs from the lap's sector splits
+  const sectorCutoffs = useMemo(() => {
+    const lapEntry = activeDriverMeta?.laps.find(
+      (l) => l.lapNumber === data?.lapNumber
+    );
+    const s1 = lapEntry?.s1 ?? activeDriverMeta?.bestS1 ?? null;
+    const s2 = lapEntry?.s2 ?? activeDriverMeta?.bestS2 ?? null;
+    const s3 = lapEntry?.s3 ?? activeDriverMeta?.bestS3 ?? null;
+    if (s1 && s2 && s3 && s1 + s2 + s3 > 0) {
+      const total = s1 + s2 + s3;
+      return {
+        s1End: Math.round((s1 / total) * 100),
+        s2End: Math.round(((s1 + s2) / total) * 100),
+      };
+    }
+    return { s1End: 33, s2End: 66 };
+  }, [activeDriverMeta, data?.lapNumber]);
+
+  const drsZones = useMemo(() => {
+    const segments: { id: string; path: string; midX: number; midY: number }[] = [];
+    let start = -1;
+    for (let i = 0; i <= points.length; i++) {
+      const active = i < points.length && (points[i].drs ?? 0) >= 10;
+      if (active && start === -1) {
+        start = i;
+      } else if (!active && start !== -1) {
+        const end = i - 1;
+        if (end - start >= 2) {
+          const seg = points.slice(start, end + 1);
+          const mid = seg[Math.floor(seg.length / 2)];
+          segments.push({
+            id: `DRS${segments.length + 1}`,
+            path: seg
+              .map((p, idx) => `${idx === 0 ? "M" : "L"} ${p.nx} ${p.ny}`)
+              .join(" "),
+            midX: mid.nx,
+            midY: mid.ny,
+          });
+        }
+        start = -1;
+      }
+    }
+    return segments;
+  }, [points]);
+
+  const sectorAnchors = useMemo(() => {
+    if (points.length < 12) return [];
+    const specs = [
+      { id: "S1", pct: Math.round(sectorCutoffs.s1End * 0.5), color: "#ff4d45" },
+      {
+        id: "S2",
+        pct: Math.round((sectorCutoffs.s1End + sectorCutoffs.s2End) * 0.5),
+        color: "#38bdf8",
+      },
+      {
+        id: "S3",
+        pct: Math.round((sectorCutoffs.s2End + 100) * 0.5),
+        color: "#facc15",
+      },
+    ];
+    return specs.map((s) => {
+      const idx = Math.min(
+        points.length - 1,
+        Math.max(0, Math.round((s.pct / 100) * (points.length - 1)))
+      );
+      return { ...s, x: points[idx].nx, y: points[idx].ny };
+    });
+  }, [points, sectorCutoffs]);
+
+  // Trailing wake path behind the active car position for cinematic motion feel
+  const wakePath = useMemo(() => {
+    if (points.length < 3) return "";
+    const wakeLen = 22;
+    const pts: CircuitTrackPoint[] = [];
+    for (let k = wakeLen; k >= 0; k--) {
+      const idx = (activeTrackIndex - k + points.length) % points.length;
+      pts.push(points[idx]);
+    }
+    return pts
+      .map((p, idx) => `${idx === 0 ? "M" : "L"} ${p.nx} ${p.ny}`)
+      .join(" ");
+  }, [points, activeTrackIndex]);
+
   const startFinishGeometry = useMemo(() => {
     if (points.length < 3) return null;
     const p0 = points[0];
@@ -274,7 +414,6 @@ export function CircuitCornerMap({
     const len = Math.max(0.001, Math.hypot(dx, dy));
     const ux = dx / len;
     const uy = dy / len;
-    // Perpendicular vector for S/F line bar
     const px = -uy;
     const py = ux;
     return {
@@ -289,6 +428,7 @@ export function CircuitCornerMap({
   }, [points]);
 
   const selectCorner = (corner: CircuitCorner) => {
+    setIsPlaying(false);
     setSelectedCornerId(corner.id);
     setSelectedBrakingId(corner.brakingZoneId);
     setScrubIndex(corner.pointIndex);
@@ -296,6 +436,7 @@ export function CircuitCornerMap({
   };
 
   const selectBrakingZone = (zone: CircuitBrakingZone) => {
+    setIsPlaying(false);
     setSelectedBrakingId(zone.id);
     const linked = corners.find((c) => c.brakingZoneId === zone.id);
     if (linked) {
@@ -309,9 +450,7 @@ export function CircuitCornerMap({
     if (corners.length === 0) return;
     const idx = corners.findIndex((c) => c.id === activeCorner?.id);
     const nextIdx =
-      idx === -1
-        ? 0
-        : (idx + dir + corners.length) % corners.length;
+      idx === -1 ? 0 : (idx + dir + corners.length) % corners.length;
     selectCorner(corners[nextIdx]);
   };
 
@@ -354,20 +493,36 @@ export function CircuitCornerMap({
     );
   }, [brakingZones]);
 
+  const maxLapSpeed = useMemo(
+    () => Math.max(320, ...points.map((p) => p.speed)),
+    [points]
+  );
+
+  const teamColour = activeDriverMeta?.teamColour ?? "#e10600";
+
   return (
-    <section className="rounded-2xl border border-[#242936] bg-[#101217]/95 p-5 shadow-xl">
+    <motion.section
+      initial={{ opacity: 0, y: 18 }}
+      whileInView={{ opacity: 1, y: 0 }}
+      viewport={{ once: true, amount: 0.06 }}
+      transition={{ duration: 0.45, ease: [0.16, 1, 0.3, 1] }}
+      className="hud-glass rounded-2xl p-5 sm:p-6"
+    >
       {/* Header & Telemetry Controls */}
-      <div className="mb-4 flex flex-col gap-4 border-b border-[#1e2330] pb-4 xl:flex-row xl:items-end xl:justify-between">
+      <div className="mb-4 flex flex-col gap-4 border-b border-white/[0.08] pb-4 xl:flex-row xl:items-end xl:justify-between">
         <div>
           <div className="flex items-center gap-2">
             <Compass className="h-4 w-4 text-[#e10600]" />
-            <h2 className="text-base font-bold uppercase tracking-wider text-white">
-              Circuit Corner & Braking Telemetry
+            <h2
+              className="text-lg font-bold uppercase tracking-wider text-white"
+              style={{ fontFamily: "var(--font-display), sans-serif" }}
+            >
+              Circuit Sector, DRS &amp; Braking Map
             </h2>
           </div>
           <p className="mt-1 text-xs text-zinc-400">
             {circuitName ? `${circuitName} · ` : ""}
-            Corner apex speeds, deceleration zones, and gear selection from OpenF1 positional & car telemetry
+            Corner apex speeds, deceleration zones, and live lap trace from OpenF1 telemetry
           </p>
         </div>
 
@@ -386,7 +541,7 @@ export function CircuitCornerMap({
                 setSelectedDriver(Number(e.target.value));
                 setSelectedLap("fastest");
               }}
-              className="min-h-[38px] rounded-xl border border-[#242936] bg-[#0a0c10] px-3 py-1.5 font-mono text-xs font-semibold text-white focus:border-[#e10600] focus:outline-none"
+              className="min-h-[38px] rounded-xl border border-[#242936] bg-[#090b0f] px-3 py-1.5 font-mono text-xs font-semibold text-white focus:border-[#e10600] focus:outline-none"
             >
               {timedDrivers.map((d) => (
                 <option key={d.driverNumber} value={d.driverNumber}>
@@ -411,7 +566,7 @@ export function CircuitCornerMap({
                   e.target.value === "fastest" ? "fastest" : Number(e.target.value)
                 )
               }
-              className="min-h-[38px] rounded-xl border border-[#242936] bg-[#0a0c10] px-3 py-1.5 font-mono text-xs font-semibold text-white focus:border-[#e10600] focus:outline-none"
+              className="min-h-[38px] rounded-xl border border-[#242936] bg-[#090b0f] px-3 py-1.5 font-mono text-xs font-semibold text-white focus:border-[#e10600] focus:outline-none"
             >
               <option value="fastest">
                 Fastest ({formatLapTime(activeDriverMeta?.bestLap ?? null)})
@@ -439,7 +594,7 @@ export function CircuitCornerMap({
                   e.target.value === "none" ? "none" : Number(e.target.value)
                 )
               }
-              className="min-h-[38px] rounded-xl border border-[#242936] bg-[#0a0c10] px-3 py-1.5 font-mono text-xs font-semibold text-white focus:border-[#e10600] focus:outline-none"
+              className="min-h-[38px] rounded-xl border border-[#242936] bg-[#090b0f] px-3 py-1.5 font-mono text-xs font-semibold text-white focus:border-[#e10600] focus:outline-none"
             >
               <option value="none">No comparison</option>
               {timedDrivers
@@ -454,46 +609,91 @@ export function CircuitCornerMap({
         </div>
       </div>
 
-      {/* Mode & Layer Toolbar */}
+      {/* Mode & Camera Toolbar */}
       <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
-        <div
-          className="inline-flex items-center gap-1 rounded-xl border border-[#242936] bg-[#090b0f] p-1"
-          role="group"
-          aria-label="Track color channel"
-        >
-          {(
-            [
-              { id: "speed", label: "Speed Gradient" },
-              { id: "pedals", label: "Throttle / Brake" },
-              { id: "gear", label: "Gear Map" },
-            ] as const
-          ).map((mode) => (
+        <div className="flex flex-wrap items-center gap-2">
+          <div
+            className="inline-flex items-center gap-1 rounded-xl border border-[#1f2430] bg-[#090b0f] p-1"
+            role="group"
+            aria-label="Track color channel"
+          >
+            {(
+              [
+                { id: "speed", label: "Speed" },
+                { id: "sectors", label: "S1 / S2 / S3" },
+                { id: "pedals", label: "Pedals" },
+                { id: "gear", label: "Gears" },
+              ] as const
+            ).map((mode) => (
+              <button
+                key={mode.id}
+                type="button"
+                onClick={() => setColorMode(mode.id)}
+                className={`whitespace-nowrap shrink-0 rounded-lg px-3 py-1.5 font-mono text-xs font-semibold transition-colors ${
+                  colorMode === mode.id
+                    ? "bg-[#e10600] text-white"
+                    : "text-zinc-400 hover:text-white"
+                }`}
+              >
+                {mode.label}
+              </button>
+            ))}
+          </div>
+
+          {/* 2.5D Cinematic vs 2D Flat Camera Switch */}
+          <div
+            className="inline-flex items-center gap-1 rounded-xl border border-[#1f2430] bg-[#090b0f] p-1"
+            role="group"
+            aria-label="Camera perspective"
+          >
             <button
-              key={mode.id}
               type="button"
-              onClick={() => setColorMode(mode.id)}
-              className={`whitespace-nowrap shrink-0 rounded-lg px-3 py-1.5 font-mono text-xs font-semibold transition-colors ${
-                colorMode === mode.id
-                  ? "bg-[#e10600] text-white"
+              onClick={() => setCameraMode("cinematic")}
+              className={`inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 rounded-lg px-3 py-1.5 font-mono text-xs font-semibold transition-colors ${
+                cameraMode === "cinematic"
+                  ? "bg-[#1a202e] text-white"
                   : "text-zinc-400 hover:text-white"
               }`}
             >
-              {mode.label}
+              <Box className="h-3.5 w-3.5 text-[#e10600]" />
+              2.5D Broadcast
             </button>
-          ))}
+            <button
+              type="button"
+              onClick={() => setCameraMode("flat")}
+              className={`whitespace-nowrap shrink-0 rounded-lg px-3 py-1.5 font-mono text-xs font-semibold transition-colors ${
+                cameraMode === "flat"
+                  ? "bg-[#1a202e] text-white"
+                  : "text-zinc-400 hover:text-white"
+              }`}
+            >
+              Top-Down
+            </button>
+          </div>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setShowDrsZones((prev) => !prev)}
+            className={`whitespace-nowrap shrink-0 rounded-xl border px-3 py-1.5 font-mono text-xs font-semibold transition-colors ${
+              showDrsZones
+                ? "border-emerald-500/60 bg-emerald-500/15 text-white"
+                : "border-[#1f2430] bg-[#090b0f] text-zinc-400 hover:text-white"
+            }`}
+          >
+            DRS Zones ({drsZones.length})
+          </button>
           <button
             type="button"
             onClick={() => setShowBrakingZones((prev) => !prev)}
             className={`whitespace-nowrap shrink-0 rounded-xl border px-3 py-1.5 font-mono text-xs font-semibold transition-colors ${
               showBrakingZones
                 ? "border-[#e10600]/60 bg-[#e10600]/15 text-white"
-                : "border-[#242936] bg-[#090b0f] text-zinc-400 hover:text-white"
+                : "border-[#1f2430] bg-[#090b0f] text-zinc-400 hover:text-white"
             }`}
           >
-            Braking Zones ({brakingZones.length})
+            Braking ({brakingZones.length})
           </button>
           <button
             type="button"
@@ -501,21 +701,21 @@ export function CircuitCornerMap({
             className={`whitespace-nowrap shrink-0 rounded-xl border px-3 py-1.5 font-mono text-xs font-semibold transition-colors ${
               showCornerApexes
                 ? "border-cyan-500/50 bg-cyan-500/15 text-white"
-                : "border-[#242936] bg-[#090b0f] text-zinc-400 hover:text-white"
+                : "border-[#1f2430] bg-[#090b0f] text-zinc-400 hover:text-white"
             }`}
           >
-            Corner Apexes ({corners.length})
+            Apexes ({corners.length})
           </button>
         </div>
       </div>
 
       {loading ? (
-        <div className="flex h-[420px] items-center justify-center gap-2.5 rounded-xl border border-[#242936] bg-[#090b0f] text-sm text-zinc-400">
+        <div className="flex h-[460px] items-center justify-center gap-2.5 rounded-xl border border-[#1f2430] bg-[#06080c] text-sm text-zinc-400">
           <Loader2 className="h-4 w-4 animate-spin text-[#e10600]" />
           <span>Aligning circuit GPS coordinates with car telemetry...</span>
         </div>
       ) : error ? (
-        <div className="flex h-64 flex-col items-center justify-center gap-2 rounded-xl border border-dashed border-[#242936] bg-[#090b0f] px-6 text-center">
+        <div className="flex h-64 flex-col items-center justify-center gap-2 rounded-xl border border-dashed border-[#1f2430] bg-[#06080c] px-6 text-center">
           <MapPin className="h-6 w-6 text-zinc-600" />
           <p className="text-sm font-medium text-zinc-300">{error}</p>
           <p className="max-w-md text-xs text-zinc-500">
@@ -523,47 +723,53 @@ export function CircuitCornerMap({
           </p>
         </div>
       ) : data && points.length > 0 ? (
-        <div className="grid gap-5 lg:grid-cols-[1.55fr_1fr] lg:items-start">
-          {/* Left Main Viewport: Interactive Circuit Canvas */}
+        <div className="grid gap-5 lg:grid-cols-[1.6fr_1fr] lg:items-start">
+          {/* Left Main Stage: Cinematic Broadcast Circuit Canvas */}
           <div className="space-y-3">
-            <div className="relative overflow-hidden rounded-xl border border-[#242936] bg-[#090b0f]">
-              {/* Top-left live crosshair readout */}
-              <div className="pointer-events-none flex flex-wrap items-center justify-between gap-2 border-b border-[#181c26] bg-[#0b0e14]/95 px-3.5 py-2 font-mono text-[11px] tabular-nums">
+            <div className="relative overflow-hidden rounded-2xl border border-[#1f2430] bg-[#050609]">
+              {/* Atmospheric Broadcast Spotlight Backdrop */}
+              <div
+                className="pointer-events-none absolute inset-0"
+                style={{
+                  background:
+                    "radial-gradient(ellipse at 50% 45%, rgba(225, 6, 0, 0.11) 0%, rgba(6, 182, 212, 0.05) 45%, transparent 78%)",
+                }}
+              />
+
+              {/* Top Broadcast Telemetry Header Strip */}
+              <div className="relative z-10 flex flex-wrap items-center justify-between gap-2 border-b border-[#161a24] bg-[#080a0f]/90 px-4 py-2.5 font-mono text-[11px] tabular-nums backdrop-blur-sm">
                 <div className="flex flex-wrap items-center gap-2.5 text-zinc-200">
                   <span
                     className="font-bold"
-                    style={{ color: activeDriverMeta?.teamColour ?? "#ffffff" }}
+                    style={{ color: teamColour }}
                   >
                     {activeDriverMeta?.acronym ?? `#${data.driverNumber}`} L{data.lapNumber}
                   </span>
-                  <span className="text-zinc-600">/</span>
+                  <span className="text-zinc-600" aria-hidden="true">/</span>
                   <span>
-                    <span className="text-zinc-400">SPD </span>
-                    <strong className="text-white">{activePoint?.speed ?? 0}</strong>{" "}
+                    <strong className="text-sm text-white">
+                      {activePoint?.speed ?? 0}
+                    </strong>{" "}
                     <span className="text-zinc-500">km/h</span>
                   </span>
-                  <span className="text-zinc-600">·</span>
+                  <span className="text-zinc-600" aria-hidden="true">·</span>
                   <span>
-                    <span className="text-zinc-400">GEAR </span>
-                    <strong className="text-white">G{activePoint?.gear ?? 0}</strong>
+                    <span className="text-zinc-500">G</span>
+                    <strong className="text-white">{activePoint?.gear ?? 0}</strong>
                   </span>
-                  <span className="text-zinc-600">·</span>
-                  <span className="text-emerald-400">
-                    THR {activePoint?.throttle ?? 0}%
+                  <span className="text-zinc-600" aria-hidden="true">·</span>
+                  <span className="text-zinc-400">
+                    {(activePoint?.rpm ?? 0).toLocaleString()} RPM
                   </span>
-                  <span className="text-zinc-600">·</span>
-                  <span
-                    className={
-                      (activePoint?.brake ?? 0) > 0
-                        ? "font-bold text-[#ff4d45]"
-                        : "text-zinc-400"
-                    }
-                  >
-                    BRK {activePoint?.brake ?? 0}%
-                  </span>
+                  {(activePoint?.drs ?? 0) >= 10 && (
+                    <>
+                      <span className="text-zinc-600" aria-hidden="true">·</span>
+                      <span className="font-bold text-emerald-400">DRS OPEN</span>
+                    </>
+                  )}
                 </div>
 
-                <div className="flex items-center gap-2 text-zinc-400">
+                <div className="flex items-center gap-2.5 text-zinc-400">
                   {activeComparePoint && compareDriverMeta && activePoint && (
                     <>
                       <span className="text-zinc-300">
@@ -580,7 +786,7 @@ export function CircuitCornerMap({
                         </span>
                         )
                       </span>
-                      <span className="text-zinc-600">·</span>
+                      <span className="text-zinc-600" aria-hidden="true">·</span>
                     </>
                   )}
                   <span>
@@ -590,234 +796,502 @@ export function CircuitCornerMap({
                 </div>
               </div>
 
-              <svg
-                ref={svgRef}
-                viewBox={`0 0 ${SVG_W} ${SVG_H}`}
-                onPointerMove={handleSvgPointerMove}
-                onPointerLeave={() => setHoveredIndex(null)}
-                className="h-auto w-full cursor-crosshair select-none touch-none"
-                role="img"
-                aria-label={`Interactive circuit telemetry map for ${circuitName ?? "session circuit"}`}
-              >
-                {/* Subtle coordinate calibration grid */}
-                <defs>
-                  <pattern
-                    id="circuit-grid"
-                    width="40"
-                    height="40"
-                    patternUnits="userSpaceOnUse"
+              {/* 2.5D Perspective Stage Wrapper */}
+              <div className="relative overflow-hidden py-2">
+                {/* Subtle studio viewfinder framing corners */}
+                <div className="pointer-events-none absolute left-3 top-3 h-4 w-4 border-l border-t border-white/20" />
+                <div className="pointer-events-none absolute right-3 top-3 h-4 w-4 border-r border-t border-white/20" />
+                <div className="pointer-events-none absolute bottom-3 left-3 h-4 w-4 border-b border-l border-white/20" />
+                <div className="pointer-events-none absolute bottom-3 right-3 h-4 w-4 border-b border-r border-white/20" />
+
+                <div
+                  className="transition-transform duration-500 ease-out motion-reduce:transition-none"
+                  style={{
+                    transform:
+                      cameraMode === "cinematic"
+                        ? "perspective(1150px) rotateX(36deg) rotateZ(-4deg) scale(1.04)"
+                        : "perspective(1150px) rotateX(0deg) rotateZ(0deg) scale(1)",
+                    transformOrigin: "center center",
+                  }}
+                >
+                  <svg
+                    ref={svgRef}
+                    viewBox={`0 0 ${SVG_W} ${SVG_H}`}
+                    onPointerMove={handleSvgPointerMove}
+                    onPointerLeave={() => setHoveredIndex(null)}
+                    className="h-auto w-full cursor-crosshair select-none touch-none"
+                    role="img"
+                    aria-label={`Interactive cinematic circuit telemetry map for ${circuitName ?? "session circuit"}`}
                   >
-                    <path
-                      d="M 40 0 L 0 0 0 40"
-                      fill="none"
-                      stroke="#151923"
-                      strokeWidth="0.8"
-                    />
-                  </pattern>
-                </defs>
-                <rect width={SVG_W} height={SVG_H} fill="url(#circuit-grid)" />
-
-                {/* Track Asphalt Base Outline */}
-                {fullTrackPath && (
-                  <path
-                    d={fullTrackPath}
-                    fill="none"
-                    stroke="#181d29"
-                    strokeWidth="14"
-                    strokeLinejoin="round"
-                    strokeLinecap="round"
-                  />
-                )}
-
-                {/* Braking Zone Highlight Ribbons */}
-                {showBrakingZones &&
-                  brakingZones.map((zone) => {
-                    const segPts = points.slice(
-                      zone.startIndex,
-                      Math.min(points.length, zone.endIndex + 2)
-                    );
-                    if (segPts.length < 2) return null;
-                    const d = segPts
-                      .map((p, i) => `${i === 0 ? "M" : "L"} ${p.nx} ${p.ny}`)
-                      .join(" ");
-                    const isSelected = activeBrakingZone?.id === zone.id;
-
-                    return (
-                      <g
-                        key={zone.id}
-                        className="cursor-pointer"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          selectBrakingZone(zone);
-                        }}
+                    <defs>
+                      <pattern
+                        id="circuit-grid-cinematic"
+                        width="40"
+                        height="40"
+                        patternUnits="userSpaceOnUse"
                       >
                         <path
-                          d={d}
+                          d="M 40 0 L 0 0 0 40"
                           fill="none"
-                          stroke={isSelected ? "#ff4d45" : "#e10600"}
-                          strokeWidth={isSelected ? 12 : 9}
-                          strokeOpacity={isSelected ? 0.92 : 0.55}
-                          strokeLinecap="round"
-                          strokeLinejoin="round"
+                          stroke="#141925"
+                          strokeWidth="0.7"
                         />
-                      </g>
-                    );
-                  })}
-
-                {/* Color-Coded Telemetry Track Segments */}
-                {points.slice(0, -1).map((p, idx) => {
-                  const next = points[idx + 1];
-                  const stroke =
-                    colorMode === "speed"
-                      ? getSpeedColor((p.speed + next.speed) / 2)
-                      : colorMode === "pedals"
-                        ? getPedalColor(p.throttle, p.brake)
-                        : getGearColor(p.gear);
-
-                  return (
-                    <line
-                      key={p.index}
-                      x1={p.nx}
-                      y1={p.ny}
-                      x2={next.nx}
-                      y2={next.ny}
-                      stroke={stroke}
-                      strokeWidth="4.5"
-                      strokeLinecap="round"
-                    />
-                  );
-                })}
-
-                {/* Start / Finish Line & Direction Indicator */}
-                {startFinishGeometry && (
-                  <g>
-                    <line
-                      x1={startFinishGeometry.x1}
-                      y1={startFinishGeometry.y1}
-                      x2={startFinishGeometry.x2}
-                      y2={startFinishGeometry.y2}
-                      stroke="#ffffff"
-                      strokeWidth="3"
-                      strokeDasharray="3 2"
-                    />
-                    <g
-                      transform={`translate(${startFinishGeometry.arrowX}, ${startFinishGeometry.arrowY}) rotate(${startFinishGeometry.angleDeg})`}
-                    >
-                      <polygon
-                        points="-5,-4 6,0 -5,4"
-                        fill="#ffffff"
-                        fillOpacity="0.9"
-                      />
-                    </g>
-                    <text
-                      x={points[0].nx}
-                      y={points[0].ny - 15}
-                      textAnchor="middle"
-                      className="fill-zinc-300 font-mono text-[9px] font-bold uppercase"
-                    >
-                      S/F
-                    </text>
-                  </g>
-                )}
-
-                {/* Corner Apex Markers */}
-                {showCornerApexes &&
-                  corners.map((corner) => {
-                    const isSelected = activeCorner?.id === corner.id;
-                    const accent = getCornerClassAccent(corner.cornerClass);
-
-                    return (
-                      <g
-                        key={corner.id}
-                        transform={`translate(${corner.nx}, ${corner.ny})`}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          selectCorner(corner);
-                        }}
-                        className="cursor-pointer"
+                      </pattern>
+                      <filter
+                        id="track-bloom"
+                        x="-20%"
+                        y="-20%"
+                        width="140%"
+                        height="140%"
                       >
-                        {isSelected && (
-                          <circle
-                            r="15"
+                        <feGaussianBlur stdDeviation="4.5" result="blur" />
+                        <feMerge>
+                          <feMergeNode in="blur" />
+                          <feMergeNode in="SourceGraphic" />
+                        </feMerge>
+                      </filter>
+                    </defs>
+
+                    <rect
+                      width={SVG_W}
+                      height={SVG_H}
+                      fill="url(#circuit-grid-cinematic)"
+                      opacity="0.75"
+                    />
+
+                    {/* Elevated shadow base beneath the track for 3D depth */}
+                    {fullTrackPath && (
+                      <path
+                        d={fullTrackPath}
+                        transform="translate(0, 10)"
+                        fill="none"
+                        stroke="#000000"
+                        strokeOpacity="0.65"
+                        strokeWidth="18"
+                        strokeLinejoin="round"
+                        strokeLinecap="round"
+                      />
+                    )}
+
+                    {/* Track Asphalt Base Ribbon */}
+                    {fullTrackPath && (
+                      <path
+                        d={fullTrackPath}
+                        fill="none"
+                        stroke="#191f2e"
+                        strokeWidth="15"
+                        strokeLinejoin="round"
+                        strokeLinecap="round"
+                      />
+                    )}
+
+                    {/* DRS Zone Neon Ribbons */}
+                    {showDrsZones &&
+                      drsZones.map((drs) => (
+                        <g key={drs.id} className="pointer-events-none">
+                          <path
+                            d={drs.path}
                             fill="none"
-                            stroke="#ffffff"
-                            strokeOpacity="0.55"
-                            strokeWidth="1.5"
+                            stroke="#10b981"
+                            strokeWidth="13.5"
+                            strokeOpacity="0.32"
+                            strokeLinecap="round"
+                            strokeLinejoin="round"
+                            filter="url(#track-bloom)"
                           />
-                        )}
-                        <circle
-                          r={isSelected ? 10.5 : 8.5}
-                          fill="#090b0f"
-                          stroke={isSelected ? "#ffffff" : accent.ring}
-                          strokeWidth={isSelected ? 2.2 : 1.8}
+                          <rect
+                            x={drs.midX - 15}
+                            y={drs.midY - 20}
+                            width="30"
+                            height="14"
+                            rx="4"
+                            fill="#050507"
+                            fillOpacity="0.9"
+                            stroke="#10b981"
+                            strokeWidth="1"
+                          />
+                          <text
+                            x={drs.midX}
+                            y={drs.midY - 10}
+                            textAnchor="middle"
+                            className="fill-emerald-400 font-mono text-[8px] font-bold"
+                          >
+                            DRS
+                          </text>
+                        </g>
+                      ))}
+
+                    {/* Braking Zone Highlight Ribbons with Bloom */}
+                    {showBrakingZones &&
+                      brakingZones.map((zone) => {
+                        const segPts = points.slice(
+                          zone.startIndex,
+                          Math.min(points.length, zone.endIndex + 2)
+                        );
+                        if (segPts.length < 2) return null;
+                        const d = segPts
+                          .map((p, i) => `${i === 0 ? "M" : "L"} ${p.nx} ${p.ny}`)
+                          .join(" ");
+                        const isSelected = activeBrakingZone?.id === zone.id;
+
+                        return (
+                          <g
+                            key={zone.id}
+                            className="cursor-pointer"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              selectBrakingZone(zone);
+                            }}
+                          >
+                            <path
+                              d={d}
+                              fill="none"
+                              stroke={isSelected ? "#ff4d45" : "#e10600"}
+                              strokeWidth={isSelected ? 13 : 9.5}
+                              strokeOpacity={isSelected ? 0.92 : 0.55}
+                              strokeLinecap="round"
+                              strokeLinejoin="round"
+                              filter="url(#track-bloom)"
+                            />
+                          </g>
+                        );
+                      })}
+
+                    {/* Color-Coded Telemetry Racing Line */}
+                    {points.slice(0, -1).map((p, idx) => {
+                      const next = points[idx + 1];
+                      const stroke =
+                        colorMode === "speed"
+                          ? getSpeedColor((p.speed + next.speed) / 2)
+                          : colorMode === "sectors"
+                            ? getSectorColor(getSectorForPct(p.pct, sectorCutoffs))
+                            : colorMode === "pedals"
+                              ? getPedalColor(p.throttle, p.brake)
+                              : getGearColor(p.gear);
+
+                      return (
+                        <line
+                          key={p.index}
+                          x1={p.nx}
+                          y1={p.ny}
+                          x2={next.nx}
+                          y2={next.ny}
+                          stroke={stroke}
+                          strokeWidth="4.6"
+                          strokeLinecap="round"
                         />
-                        <text
-                          y="3.2"
-                          textAnchor="middle"
-                          className="fill-white font-mono text-[8.5px] font-bold"
+                      );
+                    })}
+
+                    {/* Animated Racing Line Stream Pulse */}
+                    {fullTrackPath && (
+                      <motion.path
+                        d={fullTrackPath}
+                        fill="none"
+                        stroke="#ffffff"
+                        strokeWidth="2"
+                        strokeOpacity="0.32"
+                        strokeDasharray="14 28"
+                        strokeLinecap="round"
+                        initial={{ strokeDashoffset: 42 }}
+                        animate={{ strokeDashoffset: 0 }}
+                        transition={{
+                          duration: 1.6,
+                          repeat: Infinity,
+                          ease: "linear",
+                        }}
+                        className="pointer-events-none"
+                      />
+                    )}
+
+                    {/* Sector Markers when Sectors Mode Active */}
+                    {colorMode === "sectors" &&
+                      sectorAnchors.map((sec) => (
+                        <g
+                          key={sec.id}
+                          transform={`translate(${sec.x}, ${sec.y})`}
+                          className="pointer-events-none"
                         >
-                          {corner.turnNumber}
+                          <rect
+                            x="-13"
+                            y="-10"
+                            width="26"
+                            height="18"
+                            rx="5"
+                            fill="#050507"
+                            fillOpacity="0.92"
+                            stroke={sec.color}
+                            strokeWidth="1.4"
+                          />
+                          <text
+                            y="2.5"
+                            textAnchor="middle"
+                            fill={sec.color}
+                            className="font-mono text-[9px] font-bold"
+                          >
+                            {sec.id}
+                          </text>
+                        </g>
+                      ))}
+
+                    {/* Luminous Trailing Wake Behind Live Car */}
+                    {wakePath && (
+                      <path
+                        d={wakePath}
+                        fill="none"
+                        stroke="#ffffff"
+                        strokeWidth="5.5"
+                        strokeOpacity="0.45"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                        filter="url(#track-bloom)"
+                        className="pointer-events-none"
+                      />
+                    )}
+
+                    {/* Start / Finish Line & Direction Indicator */}
+                    {startFinishGeometry && (
+                      <g>
+                        <line
+                          x1={startFinishGeometry.x1}
+                          y1={startFinishGeometry.y1}
+                          x2={startFinishGeometry.x2}
+                          y2={startFinishGeometry.y2}
+                          stroke="#ffffff"
+                          strokeWidth="3.2"
+                          strokeDasharray="3 2"
+                        />
+                        <g
+                          transform={`translate(${startFinishGeometry.arrowX}, ${startFinishGeometry.arrowY}) rotate(${startFinishGeometry.angleDeg})`}
+                        >
+                          <polygon
+                            points="-5,-4 6,0 -5,4"
+                            fill="#ffffff"
+                            fillOpacity="0.95"
+                          />
+                        </g>
+                        <text
+                          x={points[0].nx}
+                          y={points[0].ny - 15}
+                          textAnchor="middle"
+                          className="fill-zinc-300 font-mono text-[9px] font-bold uppercase"
+                        >
+                          S/F
                         </text>
                       </g>
-                    );
-                  })}
+                    )}
 
-                {/* Active Scrubber / Hover Position Reticle */}
-                {activePoint && (
-                  <g
-                    transform={`translate(${activePoint.nx}, ${activePoint.ny})`}
-                    className="pointer-events-none"
-                  >
-                    <circle
-                      r="11"
-                      fill="none"
-                      stroke="#ffffff"
-                      strokeWidth="1.4"
-                      strokeDasharray="3 2"
-                    />
-                    <circle
-                      r="4.5"
-                      fill={activeDriverMeta?.teamColour ?? "#e10600"}
-                      stroke="#ffffff"
-                      strokeWidth="1.5"
-                    />
-                  </g>
-                )}
+                    {/* Corner Apex Markers */}
+                    {showCornerApexes &&
+                      corners.map((corner) => {
+                        const isSelected = activeCorner?.id === corner.id;
+                        const accent = getCornerClassAccent(corner.cornerClass);
 
-                {/* Selected Corner Inline Callout */}
-                {activeCorner && (
-                  <g
-                    transform={`translate(${Math.min(
-                      SVG_W - 125,
-                      Math.max(12, activeCorner.nx + 14)
-                    )}, ${Math.max(26, activeCorner.ny - 14)})`}
-                    className="pointer-events-none"
-                  >
-                    <rect
-                      x="0"
-                      y="-16"
-                      width="112"
-                      height="24"
-                      rx="6"
-                      fill="#0b0e14"
-                      fillOpacity="0.94"
-                      stroke="#2f3646"
-                      strokeWidth="1"
+                        return (
+                          <g
+                            key={corner.id}
+                            transform={`translate(${corner.nx}, ${corner.ny})`}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              selectCorner(corner);
+                            }}
+                            className="cursor-pointer"
+                          >
+                            {isSelected && (
+                              <circle
+                                r="16"
+                                fill={accent.ring}
+                                fillOpacity="0.16"
+                                stroke="#ffffff"
+                                strokeOpacity="0.7"
+                                strokeWidth="1.5"
+                              />
+                            )}
+                            <circle
+                              r={isSelected ? 10.5 : 8.5}
+                              fill="#07090d"
+                              stroke={isSelected ? "#ffffff" : accent.ring}
+                              strokeWidth={isSelected ? 2.4 : 1.8}
+                            />
+                            <text
+                              y="3.2"
+                              textAnchor="middle"
+                              className="fill-white font-mono text-[8.5px] font-bold"
+                            >
+                              {corner.turnNumber}
+                            </text>
+                          </g>
+                        );
+                      })}
+
+                    {/* Active Car Beacon with Halo */}
+                    {activePoint && (
+                      <g
+                        transform={`translate(${activePoint.nx}, ${activePoint.ny})`}
+                        className="pointer-events-none"
+                      >
+                        <circle
+                          r="16"
+                          fill={teamColour}
+                          fillOpacity="0.22"
+                          filter="url(#track-bloom)"
+                        />
+                        <circle
+                          r="11"
+                          fill="none"
+                          stroke="#ffffff"
+                          strokeOpacity="0.7"
+                          strokeWidth="1.4"
+                          strokeDasharray="3 2"
+                        />
+                        <circle
+                          r="5"
+                          fill={teamColour}
+                          stroke="#ffffff"
+                          strokeWidth="1.8"
+                        />
+                      </g>
+                    )}
+
+                    {/* Selected Corner Floating Callout */}
+                    {activeCorner && (
+                      <g
+                        transform={`translate(${Math.min(
+                          SVG_W - 135,
+                          Math.max(12, activeCorner.nx + 14)
+                        )}, ${Math.max(26, activeCorner.ny - 14)})`}
+                        className="pointer-events-none"
+                      >
+                        <rect
+                          x="0"
+                          y="-16"
+                          width="120"
+                          height="24"
+                          rx="6"
+                          fill="#07090d"
+                          fillOpacity="0.94"
+                          stroke="#30384a"
+                          strokeWidth="1"
+                        />
+                        <text
+                          x="8"
+                          y="0"
+                          className="fill-white font-mono text-[10px] font-bold"
+                        >
+                          {activeCorner.label} · {activeCorner.apexSpeed} km/h
+                        </text>
+                      </g>
+                    )}
+                  </svg>
+                </div>
+              </div>
+
+              {/* Live Broadcast Pedal & Speed Bars Overlay */}
+              <div className="relative z-10 grid grid-cols-3 gap-3 border-t border-[#161a24] bg-[#080a0f]/95 px-4 py-2.5 font-mono text-[11px] tabular-nums">
+                <div>
+                  <div className="flex items-center justify-between text-zinc-400">
+                    <span>SPEED</span>
+                    <span className="font-bold text-white">
+                      {activePoint?.speed ?? 0} km/h
+                    </span>
+                  </div>
+                  <div className="mt-1 h-1.5 w-full overflow-hidden rounded-full bg-[#171c28]">
+                    <div
+                      className="h-full rounded-full bg-cyan-400 transition-all duration-75"
+                      style={{
+                        width: `${Math.min(
+                          100,
+                          Math.round(((activePoint?.speed ?? 0) / maxLapSpeed) * 100)
+                        )}%`,
+                      }}
                     />
-                    <text
-                      x="8"
-                      y="0"
-                      className="fill-white font-mono text-[10px] font-bold"
+                  </div>
+                </div>
+
+                <div>
+                  <div className="flex items-center justify-between text-zinc-400">
+                    <span>THROTTLE</span>
+                    <span className="font-bold text-emerald-400">
+                      {activePoint?.throttle ?? 0}%
+                    </span>
+                  </div>
+                  <div className="mt-1 h-1.5 w-full overflow-hidden rounded-full bg-[#171c28]">
+                    <div
+                      className="h-full rounded-full bg-emerald-500 transition-all duration-75"
+                      style={{ width: `${activePoint?.throttle ?? 0}%` }}
+                    />
+                  </div>
+                </div>
+
+                <div>
+                  <div className="flex items-center justify-between text-zinc-400">
+                    <span>BRAKE</span>
+                    <span
+                      className={`font-bold ${
+                        (activePoint?.brake ?? 0) > 0
+                          ? "text-[#ff4d45]"
+                          : "text-zinc-500"
+                      }`}
                     >
-                      {activeCorner.label} · {activeCorner.apexSpeed} km/h
-                    </text>
-                  </g>
-                )}
-              </svg>
+                      {activePoint?.brake ?? 0}%
+                    </span>
+                  </div>
+                  <div className="mt-1 h-1.5 w-full overflow-hidden rounded-full bg-[#171c28]">
+                    <div
+                      className="h-full rounded-full bg-[#e10600] transition-all duration-75"
+                      style={{ width: `${activePoint?.brake ?? 0}%` }}
+                    />
+                  </div>
+                </div>
+              </div>
 
-              {/* Track Progress Scrubber & Step Controls */}
-              <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[#181c26] bg-[#0b0e14] px-3.5 py-2.5">
+              {/* Lap Replay & Scrubber Transport Bar */}
+              <div className="relative z-10 flex flex-wrap items-center justify-between gap-3 border-t border-[#161a24] bg-[#0a0c12] px-4 py-2.5">
                 <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setHoveredIndex(null);
+                      setIsPlaying((prev) => !prev);
+                    }}
+                    className="inline-flex min-h-[36px] items-center gap-1.5 whitespace-nowrap shrink-0 rounded-lg bg-[#e10600] px-3 py-1.5 font-mono text-xs font-semibold text-white transition-colors hover:bg-[#c80500]"
+                  >
+                    {isPlaying ? (
+                      <>
+                        <Pause className="h-3.5 w-3.5" />
+                        Pause
+                      </>
+                    ) : (
+                      <>
+                        <Play className="h-3.5 w-3.5" />
+                        Replay Lap
+                      </>
+                    )}
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setPlaybackSpeed((prev) => (prev === 1 ? 2 : 1))
+                    }
+                    className="inline-flex min-h-[36px] items-center whitespace-nowrap shrink-0 rounded-lg border border-[#242936] bg-[#121620] px-2.5 py-1 font-mono text-[11px] font-semibold text-zinc-200 transition-colors hover:border-zinc-500 hover:text-white"
+                  >
+                    {playbackSpeed}x
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setIsPlaying(false);
+                      setHoveredIndex(null);
+                      setScrubIndex(0);
+                    }}
+                    aria-label="Reset lap position"
+                    className="inline-flex min-h-[36px] items-center justify-center rounded-lg border border-[#242936] bg-[#121620] px-2.5 py-1 text-zinc-300 transition-colors hover:border-zinc-500 hover:text-white"
+                  >
+                    <RotateCcw className="h-3.5 w-3.5" />
+                  </button>
+
                   <button
                     type="button"
                     onClick={() => stepCorner(-1)}
@@ -825,7 +1299,7 @@ export function CircuitCornerMap({
                     className="inline-flex min-h-[36px] items-center gap-1 whitespace-nowrap shrink-0 rounded-lg border border-[#242936] bg-[#121620] px-2.5 py-1 font-mono text-[11px] font-semibold text-zinc-200 transition-colors hover:border-zinc-500 hover:text-white disabled:opacity-40"
                   >
                     <ChevronLeft className="h-3.5 w-3.5" />
-                    Prev Turn
+                    Prev
                   </button>
                   <button
                     type="button"
@@ -833,17 +1307,17 @@ export function CircuitCornerMap({
                     disabled={corners.length === 0}
                     className="inline-flex min-h-[36px] items-center gap-1 whitespace-nowrap shrink-0 rounded-lg border border-[#242936] bg-[#121620] px-2.5 py-1 font-mono text-[11px] font-semibold text-zinc-200 transition-colors hover:border-zinc-500 hover:text-white disabled:opacity-40"
                   >
-                    Next Turn
+                    Next
                     <ChevronRight className="h-3.5 w-3.5" />
                   </button>
                 </div>
 
-                <div className="flex min-w-[180px] flex-1 items-center gap-2.5">
+                <div className="flex min-w-[160px] flex-1 items-center gap-2.5">
                   <label
                     htmlFor="track-scrubber"
                     className="whitespace-nowrap font-mono text-[10px] uppercase text-zinc-400"
                   >
-                    Lap Scrub
+                    Lap
                   </label>
                   <input
                     id="track-scrubber"
@@ -852,6 +1326,7 @@ export function CircuitCornerMap({
                     max={Math.max(0, points.length - 1)}
                     value={activeTrackIndex}
                     onChange={(e) => {
+                      setIsPlaying(false);
                       setHoveredIndex(null);
                       setScrubIndex(Number(e.target.value));
                     }}
@@ -888,6 +1363,24 @@ export function CircuitCornerMap({
                   <span className="inline-flex items-center gap-1.5">
                     <span className="h-2 w-3 rounded-sm bg-[#06b6d4]" />
                     260+ km/h
+                  </span>
+                </div>
+              )}
+
+              {colorMode === "sectors" && (
+                <div className="flex flex-wrap items-center gap-3">
+                  <span className="text-zinc-500">Sectors:</span>
+                  <span className="inline-flex items-center gap-1.5 text-[#ff4d45]">
+                    <span className="h-2 w-3 rounded-sm bg-[#ff4d45]" />
+                    Sector 1
+                  </span>
+                  <span className="inline-flex items-center gap-1.5 text-sky-400">
+                    <span className="h-2 w-3 rounded-sm bg-[#38bdf8]" />
+                    Sector 2
+                  </span>
+                  <span className="inline-flex items-center gap-1.5 text-yellow-400">
+                    <span className="h-2 w-3 rounded-sm bg-[#facc15]" />
+                    Sector 3
                   </span>
                 </div>
               )}
@@ -933,7 +1426,7 @@ export function CircuitCornerMap({
                 )}
                 {fastestCorner && (
                   <>
-                    <span className="text-zinc-600">·</span>
+                    <span className="text-zinc-600" aria-hidden="true">·</span>
                     <span>
                       Fastest {fastestCorner.label}: {fastestCorner.apexSpeed} km/h
                     </span>
@@ -941,7 +1434,7 @@ export function CircuitCornerMap({
                 )}
                 {heaviestBrake && (
                   <>
-                    <span className="text-zinc-600">·</span>
+                    <span className="text-zinc-600" aria-hidden="true">·</span>
                     <span>
                       Max Decel {heaviestBrake.cornerLabel ?? heaviestBrake.id}: -
                       {heaviestBrake.speedDelta} km/h
@@ -954,10 +1447,9 @@ export function CircuitCornerMap({
 
           {/* Right Inspector Column: Selected Corner + Tabular Lists */}
           <div className="space-y-3">
-            {/* Active Corner Telemetry Card */}
             {activeCorner ? (
-              <div className="rounded-xl border border-[#242936] bg-[#0a0c10] p-4">
-                <div className="flex items-baseline justify-between gap-2 border-b border-[#1b202b] pb-3">
+              <div className="rounded-xl border border-[#1f2430] bg-[#090b0f] p-4">
+                <div className="flex items-baseline justify-between gap-2 border-b border-[#191e29] pb-3">
                   <div>
                     <div className="font-mono text-[11px] text-zinc-400">
                       Turn {activeCorner.turnNumber} ·{" "}
@@ -1040,14 +1532,14 @@ export function CircuitCornerMap({
                 </div>
               </div>
             ) : (
-              <div className="rounded-xl border border-[#242936] bg-[#0a0c10] p-4 text-xs text-zinc-400">
+              <div className="rounded-xl border border-[#1f2430] bg-[#090b0f] p-4 text-xs text-zinc-400">
                 No distinct corner apexes detected for this lap.
               </div>
             )}
 
             {/* Corner / Braking Zone Inspector Table */}
-            <div className="overflow-hidden rounded-xl border border-[#242936] bg-[#0a0c10]">
-              <div className="flex items-center justify-between border-b border-[#1b202b] px-3 py-2">
+            <div className="overflow-hidden rounded-xl border border-[#1f2430] bg-[#090b0f]">
+              <div className="flex items-center justify-between border-b border-[#191e29] px-3 py-2">
                 <div className="flex items-center gap-1 rounded-lg bg-[#121620] p-0.5">
                   <button
                     type="button"
@@ -1074,11 +1566,11 @@ export function CircuitCornerMap({
                 </div>
               </div>
 
-              <div className="max-h-[310px] overflow-y-auto">
+              <div className="max-h-[340px] overflow-y-auto">
                 {inspectorTab === "corners" ? (
                   <table className="w-full border-collapse text-left font-mono text-xs tabular-nums">
                     <thead className="sticky top-0 bg-[#0d1017] text-[10px] uppercase text-zinc-400">
-                      <tr className="border-b border-[#1b202b]">
+                      <tr className="border-b border-[#191e29]">
                         <th className="px-3 py-2">Turn</th>
                         <th className="px-2 py-2">Apex</th>
                         <th className="px-2 py-2">Entry/Exit</th>
@@ -1131,7 +1623,7 @@ export function CircuitCornerMap({
                 ) : brakingZones.length > 0 ? (
                   <table className="w-full border-collapse text-left font-mono text-xs tabular-nums">
                     <thead className="sticky top-0 bg-[#0d1017] text-[10px] uppercase text-zinc-400">
-                      <tr className="border-b border-[#1b202b]">
+                      <tr className="border-b border-[#191e29]">
                         <th className="px-3 py-2">Zone</th>
                         <th className="px-2 py-2">Entry → Min</th>
                         <th className="px-2 py-2 text-right">Decel</th>
@@ -1183,6 +1675,6 @@ export function CircuitCornerMap({
           </div>
         </div>
       ) : null}
-    </section>
+    </motion.section>
   );
 }

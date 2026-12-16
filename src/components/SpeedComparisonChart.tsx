@@ -1,6 +1,7 @@
 "use client";
 
 import { useMemo, useState } from "react";
+import { motion } from "framer-motion";
 import { Gauge, Zap } from "lucide-react";
 import { DriverLapSummary } from "@/types/openf1";
 
@@ -35,7 +36,7 @@ interface SpeedComparisonChartProps {
 }
 
 /**
- * Interactive horizontal telemetry bar chart comparing top speeds across drivers.
+ * Cockpit HUD horizontal telemetry speed bars with glowing team-color velocity gradients.
  */
 export function SpeedComparisonChart({
   drivers,
@@ -56,13 +57,22 @@ export function SpeedComparisonChart({
   const span = Math.max(10, maxSpeed - floor);
 
   return (
-    <section className="rounded-2xl border border-[#242936] bg-[#101217]/95 p-5 shadow-xl">
-      <div className="mb-4 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+    <motion.section
+      initial={{ opacity: 0, y: 18 }}
+      whileInView={{ opacity: 1, y: 0 }}
+      viewport={{ once: true, amount: 0.08 }}
+      transition={{ duration: 0.45, ease: [0.16, 1, 0.3, 1] }}
+      className="hud-glass flex flex-col rounded-2xl p-5 sm:p-6"
+    >
+      <div className="mb-4 flex flex-col gap-3 border-b border-white/[0.08] pb-3.5 sm:flex-row sm:items-center sm:justify-between">
         <div>
           <div className="flex items-center gap-2">
             <Zap className="h-4 w-4 text-[#e10600]" />
-            <h2 className="text-base font-bold uppercase tracking-wider text-white">
-              Top Speed Comparison
+            <h2
+              className="text-lg font-bold uppercase tracking-wider text-white"
+              style={{ fontFamily: "var(--font-display), sans-serif" }}
+            >
+              Speed Trap Telemetry
             </h2>
           </div>
           <p className="mt-0.5 text-xs text-zinc-400">
@@ -70,7 +80,7 @@ export function SpeedComparisonChart({
           </p>
         </div>
 
-        <div className="flex flex-wrap gap-1 rounded-xl border border-[#242936] bg-[#090b0f] p-1">
+        <div className="inline-flex w-fit flex-wrap gap-1 rounded-xl border border-white/[0.08] bg-[#07090e] p-1">
           {(Object.keys(METRIC_LABELS) as SpeedMetric[]).map((key) => {
             const active = metric === key;
             return (
@@ -78,10 +88,10 @@ export function SpeedComparisonChart({
                 key={key}
                 type="button"
                 onClick={() => setMetric(key)}
-                className={`rounded-lg px-2.5 py-1 font-mono text-[11px] font-semibold transition ${
+                className={`whitespace-nowrap shrink-0 rounded-lg px-2.5 py-1 font-mono text-[11px] font-semibold transition-colors ${
                   active
                     ? "bg-[#e10600] text-white"
-                    : "text-zinc-400 hover:bg-[#171a22] hover:text-white"
+                    : "text-zinc-400 hover:bg-white/[0.06] hover:text-white"
                 }`}
               >
                 {METRIC_LABELS[key].badge}
@@ -92,7 +102,7 @@ export function SpeedComparisonChart({
       </div>
 
       {ranked.length === 0 ? (
-        <div className="flex h-40 items-center justify-center rounded-xl border border-dashed border-[#242936] text-sm text-zinc-500">
+        <div className="flex min-h-[160px] flex-1 items-center justify-center rounded-xl border border-dashed border-white/10 text-sm text-zinc-500">
           No speed trap readings recorded for this session.
         </div>
       ) : (
@@ -100,12 +110,12 @@ export function SpeedComparisonChart({
           {ranked.map((driver, idx) => {
             const speed = driver[metric] ?? 0;
             const delta = speed - maxSpeed;
-            const widthPct = Math.max(12, Math.min(100, ((speed - floor) / span) * 100));
+            const widthPct = Math.max(14, Math.min(100, ((speed - floor) / span) * 100));
 
             return (
               <div
                 key={driver.driverNumber}
-                className="group grid grid-cols-[26px_64px_1fr_92px] items-center gap-3 text-xs sm:grid-cols-[28px_130px_1fr_115px]"
+                className="group grid grid-cols-[26px_64px_1fr_92px] items-center gap-3 rounded-lg px-1.5 py-0.5 text-xs transition-colors hover:bg-white/[0.03] sm:grid-cols-[28px_130px_1fr_115px]"
               >
                 <span className="font-mono text-[11px] font-semibold text-zinc-500 tabular-nums">
                   {String(idx + 1).padStart(2, "0")}
@@ -114,7 +124,10 @@ export function SpeedComparisonChart({
                 <div className="flex items-center gap-2 overflow-hidden">
                   <span
                     className="h-3.5 w-1 shrink-0 rounded-full"
-                    style={{ backgroundColor: driver.teamColour }}
+                    style={{
+                      backgroundColor: driver.teamColour,
+                      boxShadow: `0 0 8px ${driver.teamColour}`,
+                    }}
                   />
                   <span className="font-mono font-bold text-white">
                     {driver.acronym}
@@ -124,12 +137,20 @@ export function SpeedComparisonChart({
                   </span>
                 </div>
 
-                <div className="relative h-6 overflow-hidden rounded-md bg-[#161922]">
-                  <div
-                    className="flex h-full items-center rounded-md transition-all duration-500"
+                <div className="relative h-6 overflow-hidden rounded-md border border-white/[0.06] bg-[#07090e]">
+                  <motion.div
+                    initial={{ width: 0 }}
+                    whileInView={{ width: `${widthPct}%` }}
+                    viewport={{ once: true, amount: 0.1 }}
+                    transition={{
+                      duration: 0.55,
+                      delay: Math.min(idx * 0.025, 0.25),
+                      ease: [0.16, 1, 0.3, 1],
+                    }}
+                    className="flex h-full items-center rounded-md"
                     style={{
-                      width: `${widthPct}%`,
-                      background: `linear-gradient(90deg, ${driver.teamColour}40 0%, ${driver.teamColour}D9 100%)`,
+                      background: `linear-gradient(90deg, ${driver.teamColour}45 0%, ${driver.teamColour}E6 100%)`,
+                      boxShadow: `0 0 18px -6px ${driver.teamColour}`,
                     }}
                   >
                     {idx === 0 && (
@@ -138,7 +159,7 @@ export function SpeedComparisonChart({
                         Fastest
                       </span>
                     )}
-                  </div>
+                  </motion.div>
                 </div>
 
                 <div className="flex items-baseline justify-end gap-2 font-mono tabular-nums">
@@ -157,6 +178,6 @@ export function SpeedComparisonChart({
           })}
         </div>
       )}
-    </section>
+    </motion.section>
   );
 }

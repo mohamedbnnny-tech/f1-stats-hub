@@ -1,6 +1,7 @@
 "use client";
 
 import { useMemo, useState } from "react";
+import { motion } from "framer-motion";
 import { Activity, Filter } from "lucide-react";
 import { formatLapTime, formatSectorTime, getCompoundStyle } from "@/lib/formatters";
 import { DriverLapSummary } from "@/types/openf1";
@@ -10,8 +11,8 @@ interface LapTimeChartProps {
 }
 
 /**
- * Interactive SVG lap-time progression chart allowing multi-driver comparison,
- * pit-out/safety-car outlier filtering, and per-lap hover inspection.
+ * Interactive SVG lap-time progression area & line chart allowing multi-driver
+ * comparison, pit-out/safety-car outlier filtering, and per-lap hover inspection.
  */
 export function LapTimeChart({ drivers }: LapTimeChartProps) {
   const timedDrivers = useMemo(
@@ -164,27 +165,36 @@ export function LapTimeChart({ drivers }: LapTimeChartProps) {
   }, [hoveredLap, chartModel.series]);
 
   return (
-    <section className="rounded-2xl border border-[#242936] bg-[#101217]/95 p-5 shadow-xl">
-      <div className="mb-4 flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
+    <motion.section
+      initial={{ opacity: 0, y: 18 }}
+      whileInView={{ opacity: 1, y: 0 }}
+      viewport={{ once: true, amount: 0.08 }}
+      transition={{ duration: 0.45, ease: [0.16, 1, 0.3, 1] }}
+      className="hud-glass flex flex-col rounded-2xl p-5 sm:p-6"
+    >
+      <div className="mb-4 flex flex-col gap-3 border-b border-white/[0.08] pb-3.5 lg:flex-row lg:items-center lg:justify-between">
         <div>
           <div className="flex items-center gap-2">
             <Activity className="h-4 w-4 text-[#e10600]" />
-            <h2 className="text-base font-bold uppercase tracking-wider text-white">
-              Lap Time Evolution
+            <h2
+              className="text-lg font-bold uppercase tracking-wider text-white"
+              style={{ fontFamily: "var(--font-display), sans-serif" }}
+            >
+              Lap Time Pace Evolution
             </h2>
           </div>
           <p className="mt-0.5 text-xs text-zinc-400">
-            Select up to 6 drivers to compare lap-by-lap pace and tyre degradation
+            Select up to 6 drivers to compare lap-by-lap pace curves and tyre degradation
           </p>
         </div>
 
         <button
           type="button"
           onClick={() => setCleanPaceOnly((prev) => !prev)}
-          className={`inline-flex items-center gap-2 self-start rounded-xl border px-3 py-1.5 font-mono text-xs font-medium transition ${
+          className={`inline-flex min-h-[34px] items-center gap-2 self-start whitespace-nowrap shrink-0 rounded-xl border px-3 py-1.5 font-mono text-xs font-medium transition-colors ${
             cleanPaceOnly
               ? "border-[#e10600]/60 bg-[#e10600]/15 text-white"
-              : "border-[#242936] bg-[#090b0f] text-zinc-400 hover:text-white"
+              : "border-white/10 bg-[#07090e] text-zinc-400 hover:text-white"
           }`}
         >
           <Filter className="h-3.5 w-3.5" />
@@ -192,7 +202,7 @@ export function LapTimeChart({ drivers }: LapTimeChartProps) {
         </button>
       </div>
 
-      {/* Driver selector pills */}
+      {/* Driver selector buttons */}
       <div className="mb-4 flex flex-wrap gap-1.5">
         {timedDrivers.slice(0, 20).map((driver) => {
           const active = activeDrivers.some(
@@ -203,16 +213,17 @@ export function LapTimeChart({ drivers }: LapTimeChartProps) {
               key={driver.driverNumber}
               type="button"
               onClick={() => toggleDriver(driver.driverNumber)}
-              className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 font-mono text-xs font-semibold transition ${
+              className={`inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 rounded-lg border px-2.5 py-1 font-mono text-xs font-semibold transition-all ${
                 active
-                  ? "border-white/30 bg-[#1a1f2a] text-white shadow-sm"
-                  : "border-[#242936] bg-[#0b0d12] text-zinc-500 hover:border-zinc-600 hover:text-zinc-200"
+                  ? "border-white/30 bg-white/[0.08] text-white"
+                  : "border-white/[0.06] bg-[#07090e] text-zinc-500 hover:border-white/20 hover:text-zinc-200"
               }`}
             >
               <span
                 className="h-2 w-2 rounded-full"
                 style={{
                   backgroundColor: active ? driver.teamColour : "#52525b",
+                  boxShadow: active ? `0 0 8px ${driver.teamColour}` : "none",
                 }}
               />
               <span>{driver.acronym}</span>
@@ -221,8 +232,8 @@ export function LapTimeChart({ drivers }: LapTimeChartProps) {
         })}
       </div>
 
-      {/* SVG chart */}
-      <div className="relative overflow-x-auto">
+      {/* SVG Area & Line Chart */}
+      <div className="relative overflow-x-auto rounded-xl border border-white/[0.06] bg-[#06070b]/90 p-2">
         <svg
           viewBox={`0 0 ${width} ${height}`}
           className="h-auto w-full min-w-[540px] select-none"
@@ -241,6 +252,22 @@ export function LapTimeChart({ drivers }: LapTimeChartProps) {
             setHoveredLap(approxLap);
           }}
         >
+          <defs>
+            {chartModel.series.map(({ driver }) => (
+              <linearGradient
+                key={driver.driverNumber}
+                id={`lap-area-${driver.driverNumber}`}
+                x1="0"
+                y1="0"
+                x2="0"
+                y2="1"
+              >
+                <stop offset="0%" stopColor={driver.teamColour} stopOpacity="0.18" />
+                <stop offset="100%" stopColor={driver.teamColour} stopOpacity="0" />
+              </linearGradient>
+            ))}
+          </defs>
+
           {/* Horizontal grid lines & Y labels */}
           {yTicks.map((tick, idx) => (
             <g key={idx}>
@@ -249,7 +276,7 @@ export function LapTimeChart({ drivers }: LapTimeChartProps) {
                 y1={tick.y}
                 x2={width - padR}
                 y2={tick.y}
-                stroke="#1f2430"
+                stroke="rgba(255,255,255,0.06)"
                 strokeDasharray="3 4"
               />
               <text
@@ -284,12 +311,12 @@ export function LapTimeChart({ drivers }: LapTimeChartProps) {
               x2={toX(hoveredLap)}
               y2={height - padB}
               stroke="#e10600"
-              strokeWidth="1"
+              strokeWidth="1.2"
               strokeDasharray="3 3"
             />
           )}
 
-          {/* Driver polylines */}
+          {/* Driver Area & Polylines */}
           {chartModel.series.map(({ driver, points }) => {
             if (points.length === 0) return null;
             const pathD = points
@@ -301,13 +328,22 @@ export function LapTimeChart({ drivers }: LapTimeChartProps) {
               )
               .join(" ");
 
+            const firstX = toX(points[0].lapNumber).toFixed(1);
+            const lastX = toX(points[points.length - 1].lapNumber).toFixed(1);
+            const bottomY = (padT + innerH).toFixed(1);
+            const areaD = `${pathD} L ${lastX} ${bottomY} L ${firstX} ${bottomY} Z`;
+
             return (
               <g key={driver.driverNumber}>
+                <path
+                  d={areaD}
+                  fill={`url(#lap-area-${driver.driverNumber})`}
+                />
                 <path
                   d={pathD}
                   fill="none"
                   stroke={driver.teamColour}
-                  strokeWidth="2.2"
+                  strokeWidth="2.3"
                   strokeLinejoin="round"
                   strokeLinecap="round"
                 />
@@ -319,10 +355,10 @@ export function LapTimeChart({ drivers }: LapTimeChartProps) {
                         key={p.lapNumber}
                         cx={toX(p.lapNumber)}
                         cy={toY(p.duration)}
-                        r="4.5"
+                        r="5"
                         fill={driver.teamColour}
-                        stroke="#07080a"
-                        strokeWidth="1.5"
+                        stroke="#ffffff"
+                        strokeWidth="1.6"
                       />
                     ))}
               </g>
@@ -332,10 +368,10 @@ export function LapTimeChart({ drivers }: LapTimeChartProps) {
       </div>
 
       {/* Interactive lap inspector strip */}
-      <div className="mt-3 flex min-h-[42px] flex-wrap items-center gap-3 rounded-xl border border-[#242936] bg-[#0a0c10] px-3.5 py-2 text-xs">
+      <div className="mt-3 flex min-h-[42px] flex-wrap items-center gap-x-4 gap-y-2 rounded-xl border border-white/[0.07] bg-[#06070b]/90 px-3.5 py-2 text-xs">
         {hoveredLap !== null && hoveredValues.length > 0 ? (
           <>
-            <span className="font-mono font-bold text-[#e10600]">
+            <span className="font-mono font-bold text-[#ff4d45]">
               LAP {hoveredLap}
             </span>
             {hoveredValues.map(({ driver, pt }) => {
@@ -343,21 +379,19 @@ export function LapTimeChart({ drivers }: LapTimeChartProps) {
               return (
                 <div
                   key={driver.driverNumber}
-                  className="flex items-center gap-2 rounded-md bg-[#141720] px-2 py-1 font-mono"
+                  className="flex items-center gap-2 font-mono tabular-nums"
                 >
                   <span
                     className="h-2 w-2 rounded-full"
                     style={{ backgroundColor: driver.teamColour }}
                   />
                   <span className="font-bold text-white">{driver.acronym}</span>
-                  <span className="text-zinc-200 tabular-nums">
+                  <span className="text-zinc-200">
                     {formatLapTime(pt.duration)}
                   </span>
                   {pt.compound && (
-                    <span
-                      className={`rounded border px-1 text-[10px] font-bold ${tyre.bgClass} ${tyre.textClass} ${tyre.borderClass}`}
-                    >
-                      {tyre.short}
+                    <span className={`text-[10px] font-bold ${tyre.textClass}`}>
+                      ({tyre.short})
                     </span>
                   )}
                   <span className="hidden text-[10px] text-zinc-500 sm:inline">
@@ -370,10 +404,10 @@ export function LapTimeChart({ drivers }: LapTimeChartProps) {
           </>
         ) : (
           <span className="text-zinc-500">
-            Hover over the chart to inspect exact lap times, sector splits, and tyre compounds per lap.
+            Hover over the pace curve to inspect lap times, sector splits, and tyre compounds.
           </span>
         )}
       </div>
-    </section>
+    </motion.section>
   );
 }

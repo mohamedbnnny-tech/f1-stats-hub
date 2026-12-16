@@ -1,5 +1,4 @@
 import { Suspense } from "react";
-import { Activity } from "lucide-react";
 import { SeasonSelector } from "@/components/SeasonSelector";
 import { TelemetryWorkspace } from "@/components/TelemetryWorkspace";
 import {
@@ -52,19 +51,24 @@ export default async function TelemetryPage({ searchParams }: TelemetryPageProps
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
-        <div>
-          <div className="inline-flex items-center gap-2 font-mono text-xs font-semibold uppercase tracking-widest text-[#e10600]">
-            <Activity className="h-4 w-4" />
-            Live Timing & Car Telemetry
-          </div>
-          <h1 className="mt-1 text-3xl font-bold tracking-tight text-white">
+      <div className="flex flex-col gap-4 border-b border-white/[0.08] pb-6 sm:flex-row sm:items-end sm:justify-between">
+        <div className="max-w-2xl">
+          <p className="font-mono text-xs font-bold uppercase tracking-widest text-[#ff4d45]">
+            Timing &amp; Telemetry Console
+          </p>
+          <h1
+            className="mt-1.5 text-4xl font-extrabold uppercase tracking-tight text-white sm:text-5xl"
+            style={{
+              fontFamily: "var(--font-display), sans-serif",
+              textWrap: "balance",
+            }}
+          >
             {initialBundle.meeting?.meeting_name ?? `${year} Telemetry Hub`}
           </h1>
-          <p className="mt-1 text-sm text-zinc-400">
+          <p className="mt-1.5 text-sm text-zinc-400">
             {initialBundle.session
               ? `${initialBundle.session.session_name} · ${initialBundle.session.circuit_short_name}, ${initialBundle.session.country_name}`
-              : "Compare lap times, sector splits, speed traps, and car telemetry traces."}
+              : "Compare lap times, sector splits, corner apexes, and car telemetry traces."}
           </p>
         </div>
 

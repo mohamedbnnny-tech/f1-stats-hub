@@ -1,53 +1,43 @@
 import Link from "next/link";
+import { FormulaRankLogo } from "@/components/FormulaRankLogo";
 
 /**
- * Dark motorsport footer with OpenF1 attribution and quick navigation.
+ * Luxury obsidian motorsport footer with FormulaRank vector lockup and OpenF1 attribution.
  */
 export function Footer() {
   return (
-    <footer className="mt-auto border-t border-[#242936] bg-[#090b0f]/95">
+    <footer className="mt-auto border-t border-white/[0.08] bg-[#050507]/90 backdrop-blur-md">
       <div className="mx-auto flex max-w-7xl flex-col gap-4 px-4 py-6 text-xs text-zinc-400 sm:flex-row sm:items-center sm:justify-between sm:px-6 lg:px-8">
-        <div className="flex flex-wrap items-center gap-2.5">
-          <div className="flex h-8 w-10 shrink-0 items-center justify-center overflow-hidden rounded-md border border-white/15 bg-white">
-            {/* eslint-disable-next-line @next/next/no-img-element */}
-            <img
-              src="/assets/aistudio/image_5cab0cd6.png"
-              alt="FormulaRank Race Tracker logo"
-              className="h-full w-full scale-[1.45] object-contain"
-            />
-          </div>
-          <span className="font-semibold tracking-tight text-zinc-200">
-            Formula<span className="text-[#e10600]">Rank</span>
-          </span>
-          <span className="text-zinc-600">•</span>
+        <div className="flex flex-wrap items-center gap-3">
+          <FormulaRankLogo size="sm" showSubtitle />
+          <span className="text-zinc-600" aria-hidden="true">·</span>
           <span>
-            Powered by{" "}
+            Live timing &amp; car telemetry powered by{" "}
             <a
               href="https://openf1.org"
               target="_blank"
               rel="noreferrer"
-              className="font-medium text-zinc-200 underline decoration-[#e10600]/60 underline-offset-4 hover:text-white"
+              className="font-medium text-zinc-200 underline decoration-[#e10600]/60 underline-offset-4 transition-colors hover:text-white"
             >
               OpenF1 API
-            </a>{" "}
-            (2023–2026 F1 timing & telemetry)
+            </a>
           </span>
         </div>
 
-        <div className="flex items-center gap-5">
-          <Link href="/" className="hover:text-white">
+        <nav className="flex flex-wrap items-center gap-6" aria-label="Footer navigation">
+          <Link href="/" className="whitespace-nowrap transition-colors hover:text-white">
             Pit Wall
           </Link>
-          <Link href="/standings" className="hover:text-white">
+          <Link href="/standings" className="whitespace-nowrap transition-colors hover:text-white">
             Standings
           </Link>
-          <Link href="/schedule" className="hover:text-white">
+          <Link href="/schedule" className="whitespace-nowrap transition-colors hover:text-white">
             Schedule
           </Link>
-          <Link href="/telemetry" className="hover:text-white">
+          <Link href="/telemetry" className="whitespace-nowrap transition-colors hover:text-white">
             Telemetry
           </Link>
-        </div>
+        </nav>
       </div>
     </footer>
   );

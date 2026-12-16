@@ -18,7 +18,10 @@ import {
   CircuitTrackPoint,
   ConstructorStandingRow,
   DriverLapSummary,
+  DriverRadarAxis,
+  DriverRadarSummary,
   DriverStandingRow,
+  DriverTelemetryRadarResponse,
   OpenF1CarData,
   OpenF1Driver,
   OpenF1DriverChampionship,
@@ -704,13 +707,73 @@ export async function getOverviewData(year: number) {
     telemetryPreview = await getSessionTelemetryData(standings.session.session_key);
   }
 
+  let circuitMapPreview: CircuitMapTelemetryResponse | null = null;
+  if (standings.session && telemetryPreview) {
+    const fastestDriver = telemetryPreview.drivers.find((d) => d.bestLap !== null);
+    if (fastestDriver) {
+      try {
+        circuitMapPreview = await getDriverLapCircuitMap(
+          standings.session.session_key,
+          fastestDriver.driverNumber
+        );
+      } catch {
+        circuitMapPreview = null;
+      }
+    }
+  }
+
+  // Resolve next upcoming Grand Prix for the live hero countdown timer
+  let upcoming: OpenF1Meeting | undefined = gpMeetings.find(
+    (m) => new Date(m.date_start).getTime() > now
+  );
+  if (!upcoming) {
+    try {
+      const nextYearMeetings = await getSeasonMeetings(year + 1);
+      upcoming = nextYearMeetings.find(
+        (m) =>
+          !m.meeting_name.toLowerCase().includes("testing") &&
+          !m.is_cancelled &&
+          new Date(m.date_start).getTime() > now
+      );
+    } catch {
+      upcoming = undefined;
+    }
+  }
+
+  const upcomingRaceSession = upcoming
+    ? (schedule.meetings
+        .find((m) => m.meeting_key === upcoming.meeting_key)
+        ?.sessions.find((s) => s.session_name === "Race") ?? null)
+    : null;
+
+  const nextGrandPrix = upcoming
+    ? {
+        name: upcoming.meeting_name,
+        officialName: upcoming.meeting_official_name,
+        circuit: `${upcoming.circuit_short_name} · ${upcoming.country_name}`,
+        countryCode: upcoming.country_code,
+        dateStart: upcomingRaceSession?.date_start ?? upcoming.date_start,
+        isEstimate: false,
+      }
+    : {
+        name: `${year + 1} Season Opener`,
+        officialName: `${year + 1} FIA Formula 1 World Championship`,
+        circuit: "Melbourne · Albert Park",
+        countryCode: "AUS",
+        dateStart: `${year + 1}-03-07T04:00:00Z`,
+        isEstimate: true,
+      };
+
   return {
     year,
+    serverNowMs: now,
     standings,
     totalRounds: gpMeetings.length,
     completedRounds,
     meetings: gpMeetings,
     telemetryPreview,
+    circuitMapPreview,
+    nextGrandPrix,
   };
 }
 
@@ -1094,4 +1157,254 @@ export async function getDriverLapCircuitMap(
     corners,
   };
 }
+
+function summarizeDriverRadar(
+  driverNumber: number,
+  lapNumber: number,
+  lapDuration: number | null,
+  points: { speed: number; throttle: number; brake: number }[],
+  brakingZones: { speedDelta: number }[],
+  corners: { apexSpeed: number; cornerClass: "Slow" | "Medium" | "Fast" }[]
+): DriverRadarSummary {
+  const total = Math.max(1, points.length);
+  const fullThrottleCount = points.filter((p) => p.throttle >= 95).length;
+  const brakeCount = points.filter((p) => p.brake >= 10).length;
+  const coastCount = points.filter((p) => p.throttle < 95 && p.brake < 10).length;
+
+  const fullThrottlePct = Math.round((fullThrottleCount / total) * 100);
+  const brakeTimePct = Math.round((brakeCount / total) * 100);
+  const coastPct = Math.round((coastCount / total) * 100);
+
+  const avgBrakeDecel =
+    brakingZones.length > 0
+      ? Math.round(
+          brakingZones.reduce((sum, z) => sum + z.speedDelta, 0) /
+            brakingZones.length
+        )
+      : 0;
+  const maxBrakeDecel =
+    brakingZones.length > 0
+      ? Math.max(...brakingZones.map((z) => z.speedDelta))
+      : 0;
+
+  const sortedApexes = [...corners]
+    .map((c) => c.apexSpeed)
+    .sort((a, b) => a - b);
+
+  const mean = (vals: number[]) =>
+    vals.length > 0
+      ? Math.round(vals.reduce((acc, v) => acc + v, 0) / vals.length)
+      : 0;
+
+  const slowList = corners
+    .filter((c) => c.cornerClass === "Slow")
+    .map((c) => c.apexSpeed);
+  const medList = corners
+    .filter((c) => c.cornerClass === "Medium")
+    .map((c) => c.apexSpeed);
+  const fastList = corners
+    .filter((c) => c.cornerClass === "Fast")
+    .map((c) => c.apexSpeed);
+
+  const third = Math.max(1, Math.floor(sortedApexes.length / 3));
+  const slowApexAvg =
+    slowList.length > 0
+      ? mean(slowList)
+      : mean(sortedApexes.slice(0, third));
+  const medApexAvg =
+    medList.length > 0
+      ? mean(medList)
+      : mean(sortedApexes.slice(third, Math.max(third + 1, sortedApexes.length - third)));
+  const fastApexAvg =
+    fastList.length > 0
+      ? mean(fastList)
+      : mean(sortedApexes.slice(Math.max(0, sortedApexes.length - third)));
+
+  const peakSpeed =
+    points.length > 0 ? Math.max(...points.map((p) => p.speed)) : 0;
+  const avgSpeed = mean(points.map((p) => p.speed));
+
+  return {
+    driverNumber,
+    lapNumber,
+    lapDuration,
+    fullThrottlePct,
+    brakeTimePct,
+    coastPct,
+    avgBrakeDecel,
+    maxBrakeDecel,
+    slowApexAvg,
+    medApexAvg,
+    fastApexAvg,
+    peakSpeed,
+    avgSpeed,
+    brakingZoneCount: brakingZones.length,
+    cornerCount: corners.length,
+  };
+}
+
+/**
+ * Computes a calibrated 6-axis telemetry radar comparison (throttle, braking decel,
+ * slow/medium/fast corner apex speeds, and top speed) between two drivers.
+ */
+export async function getHeadToHeadDriverRadar(
+  sessionKey: number,
+  driverANumber: number,
+  driverBNumber: number
+): Promise<DriverTelemetryRadarResponse | null> {
+  const [mapA, mapB] = await Promise.all([
+    getDriverLapCircuitMap(sessionKey, driverANumber),
+    getDriverLapCircuitMap(sessionKey, driverBNumber),
+  ]);
+
+  let summaryA: DriverRadarSummary | null = null;
+  let summaryB: DriverRadarSummary | null = null;
+
+  if (mapA) {
+    summaryA = summarizeDriverRadar(
+      driverANumber,
+      mapA.lapNumber,
+      mapA.lapDuration,
+      mapA.points,
+      mapA.brakingZones,
+      mapA.corners
+    );
+  } else {
+    const traceA = await getDriverLapCarTelemetry(sessionKey, driverANumber);
+    if (traceA) {
+      summaryA = summarizeDriverRadar(
+        driverANumber,
+        traceA.lapNumber,
+        traceA.lapDuration,
+        traceA.samples,
+        [],
+        []
+      );
+    }
+  }
+
+  if (mapB) {
+    summaryB = summarizeDriverRadar(
+      driverBNumber,
+      mapB.lapNumber,
+      mapB.lapDuration,
+      mapB.points,
+      mapB.brakingZones,
+      mapB.corners
+    );
+  } else {
+    const traceB = await getDriverLapCarTelemetry(sessionKey, driverBNumber);
+    if (traceB) {
+      summaryB = summarizeDriverRadar(
+        driverBNumber,
+        traceB.lapNumber,
+        traceB.lapDuration,
+        traceB.samples,
+        [],
+        []
+      );
+    }
+  }
+
+  if (!summaryA || !summaryB) return null;
+
+  const buildAxis = (
+    key: DriverRadarAxis["key"],
+    label: string,
+    shortLabel: string,
+    unit: string,
+    valA: number,
+    valB: number,
+    minFloor = 0
+  ): DriverRadarAxis => {
+    const low = Math.min(valA, valB);
+    const high = Math.max(valA, valB);
+    const spread = Math.max(6, Math.round(high * 0.14));
+    const minBound = Math.max(minFloor, Math.floor(low - spread));
+    const maxBound = Math.max(minBound + 10, Math.ceil(high + spread * 0.45));
+    const span = maxBound - minBound;
+
+    const toNorm = (v: number) =>
+      Math.max(18, Math.min(98, Math.round(((v - minBound) / span) * 100)));
+
+    return {
+      key,
+      label,
+      shortLabel,
+      unit,
+      minBound,
+      maxBound,
+      driverAValue: valA,
+      driverBValue: valB,
+      driverANorm: toNorm(valA),
+      driverBNorm: toNorm(valB),
+      delta: valA - valB,
+    };
+  };
+
+  const axes: DriverRadarAxis[] = [
+    buildAxis(
+      "fullThrottle",
+      "Full Throttle",
+      "THROTTLE",
+      "%",
+      summaryA.fullThrottlePct,
+      summaryB.fullThrottlePct,
+      0
+    ),
+    buildAxis(
+      "brakingDecel",
+      "Avg Brake Decel",
+      "BRAKING",
+      "km/h",
+      summaryA.avgBrakeDecel,
+      summaryB.avgBrakeDecel,
+      0
+    ),
+    buildAxis(
+      "slowApex",
+      "Slow Corner Apex",
+      "SLOW APEX",
+      "km/h",
+      summaryA.slowApexAvg,
+      summaryB.slowApexAvg,
+      30
+    ),
+    buildAxis(
+      "medApex",
+      "Medium Corner Apex",
+      "MED APEX",
+      "km/h",
+      summaryA.medApexAvg,
+      summaryB.medApexAvg,
+      60
+    ),
+    buildAxis(
+      "fastApex",
+      "Fast Corner Apex",
+      "FAST APEX",
+      "km/h",
+      summaryA.fastApexAvg,
+      summaryB.fastApexAvg,
+      100
+    ),
+    buildAxis(
+      "topSpeed",
+      "Peak Lap Speed",
+      "TOP SPEED",
+      "km/h",
+      summaryA.peakSpeed,
+      summaryB.peakSpeed,
+      180
+    ),
+  ];
+
+  return {
+    sessionKey,
+    driverA: summaryA,
+    driverB: summaryB,
+    axes,
+  };
+}
+
 

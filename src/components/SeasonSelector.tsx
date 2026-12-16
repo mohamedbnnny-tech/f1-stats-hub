@@ -1,6 +1,7 @@
 "use client";
 
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
+import { motion } from "framer-motion";
 import { SUPPORTED_SEASONS } from "@/lib/formatters";
 
 interface SeasonSelectorProps {
@@ -18,14 +19,13 @@ export function SeasonSelector({ currentYear }: SeasonSelectorProps) {
   const handleSelect = (year: number) => {
     const next = new URLSearchParams(searchParams.toString());
     next.set("year", String(year));
-    // Reset session filter when changing season so a valid session for the new year is chosen
     next.delete("session");
     router.push(`${pathname}?${next.toString()}`);
   };
 
   return (
     <div
-      className="inline-flex items-center gap-1 rounded-xl border border-[#242936] bg-[#101217] p-1"
+      className="hud-glass inline-flex shrink-0 items-center gap-1 rounded-xl p-1"
       role="group"
       aria-label="Select Formula 1 season"
     >
@@ -36,13 +36,18 @@ export function SeasonSelector({ currentYear }: SeasonSelectorProps) {
             key={year}
             type="button"
             onClick={() => handleSelect(year)}
-            className={`rounded-lg px-3 py-1.5 font-mono text-xs font-semibold transition ${
-              active
-                ? "bg-[#e10600] text-white shadow-[0_0_14px_rgba(225,6,0,0.4)]"
-                : "text-zinc-400 hover:bg-[#171a22] hover:text-white"
+            className={`relative min-h-[36px] whitespace-nowrap shrink-0 rounded-lg px-3.5 py-1.5 font-mono text-xs font-semibold transition-colors ${
+              active ? "text-white" : "text-zinc-400 hover:text-white"
             }`}
           >
-            {year}
+            {active && (
+              <motion.span
+                layoutId="season-active-pill"
+                className="absolute inset-0 rounded-lg bg-[#e10600] shadow-[0_0_16px_-4px_rgba(225,6,0,0.75)]"
+                transition={{ type: "spring", stiffness: 380, damping: 30 }}
+              />
+            )}
+            <span className="relative z-10">{year}</span>
           </button>
         );
       })}

@@ -42,6 +42,7 @@ export function DriverAvatar({
         <img
           src={src}
           alt={fullName}
+          referrerPolicy="no-referrer"
           className="h-full w-full object-cover object-top"
           loading="lazy"
           onError={() => setFailed(true)}

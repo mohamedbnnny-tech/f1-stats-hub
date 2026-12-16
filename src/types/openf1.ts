@@ -315,3 +315,49 @@ export interface CircuitMapTelemetryResponse {
   corners: CircuitCorner[];
 }
 
+export interface DriverRadarAxis {
+  key:
+    | "fullThrottle"
+    | "brakingDecel"
+    | "slowApex"
+    | "medApex"
+    | "fastApex"
+    | "topSpeed";
+  label: string;
+  shortLabel: string;
+  unit: string;
+  minBound: number;
+  maxBound: number;
+  driverAValue: number;
+  driverBValue: number;
+  driverANorm: number;
+  driverBNorm: number;
+  delta: number;
+}
+
+export interface DriverRadarSummary {
+  driverNumber: number;
+  lapNumber: number;
+  lapDuration: number | null;
+  fullThrottlePct: number;
+  brakeTimePct: number;
+  coastPct: number;
+  avgBrakeDecel: number;
+  maxBrakeDecel: number;
+  slowApexAvg: number;
+  medApexAvg: number;
+  fastApexAvg: number;
+  peakSpeed: number;
+  avgSpeed: number;
+  brakingZoneCount: number;
+  cornerCount: number;
+}
+
+export interface DriverTelemetryRadarResponse {
+  sessionKey: number;
+  driverA: DriverRadarSummary;
+  driverB: DriverRadarSummary;
+  axes: DriverRadarAxis[];
+}
+
+
