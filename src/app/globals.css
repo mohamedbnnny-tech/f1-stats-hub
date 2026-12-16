@@ -1,0 +1,74 @@
+@import "tailwindcss";
+
+:root {
+  --background: #07080a;
+  --foreground: #f4f5f7;
+  --surface: #101217;
+  --surface-elevated: #171a22;
+  --border-subtle: #242936;
+  --f1-red: #e10600;
+  --f1-red-glow: rgba(225, 6, 0, 0.28);
+}
+
+@theme inline {
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --font-sans: var(--font-space-grotesk);
+  --font-mono: var(--font-jetbrains-mono);
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  background-color: var(--background);
+  color: var(--foreground);
+  overflow-x: hidden;
+}
+
+/* Subtle dark carbon telemetry background grid */
+.bg-telemetry-grid {
+  background-image:
+    radial-gradient(circle at 18% 0%, rgba(225, 6, 0, 0.12) 0%, transparent 42%),
+    radial-gradient(circle at 85% 15%, rgba(54, 113, 198, 0.08) 0%, transparent 38%),
+    linear-gradient(to right, rgba(255, 255, 255, 0.025) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(255, 255, 255, 0.025) 1px, transparent 1px);
+  background-size: 100% 100%, 100% 100%, 40px 40px, 40px 40px;
+}
+
+/* Diagonal F1 carbon stripe accent */
+.f1-stripe-border {
+  background: repeating-linear-gradient(
+    -45deg,
+    #e10600,
+    #e10600 8px,
+    transparent 8px,
+    transparent 16px
+  );
+}
+
+/* Enforce tabular numerals on all timing & telemetry readouts */
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Custom sleek dark scrollbar */
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+::-webkit-scrollbar-track {
+  background: #0b0d11;
+}
+
+::-webkit-scrollbar-thumb {
+  background: #272d3b;
+  border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: #e10600;
+}
