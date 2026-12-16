@@ -5,12 +5,19 @@ import Link from "next/link";
  */
 export function Footer() {
   return (
-    <footer className="relative z-10 mt-auto border-t border-[#242936] bg-[#090b0f]/95">
+    <footer className="mt-auto border-t border-[#242936] bg-[#090b0f]/95">
       <div className="mx-auto flex max-w-7xl flex-col gap-4 px-4 py-6 text-xs text-zinc-400 sm:flex-row sm:items-center sm:justify-between sm:px-6 lg:px-8">
-        <div className="flex flex-wrap items-center gap-2">
-          <span className="inline-block h-2 w-2 rounded-full bg-[#e10600]" />
-          <span className="font-semibold uppercase tracking-wider text-zinc-200">
-            F1 Stats Hub
+        <div className="flex flex-wrap items-center gap-2.5">
+          <div className="flex h-8 w-10 shrink-0 items-center justify-center overflow-hidden rounded-md border border-white/15 bg-white">
+            {/* eslint-disable-next-line @next/next/no-img-element */}
+            <img
+              src="/assets/aistudio/image_5cab0cd6.png"
+              alt="FormulaRank Race Tracker logo"
+              className="h-full w-full scale-[1.45] object-contain"
+            />
+          </div>
+          <span className="font-semibold tracking-tight text-zinc-200">
+            Formula<span className="text-[#e10600]">Rank</span>
           </span>
           <span className="text-zinc-600">•</span>
           <span>

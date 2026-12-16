@@ -11,6 +11,11 @@
 
 import {
   CarTelemetryTraceResponse,
+  CircuitBrakingZone,
+  CircuitComparePoint,
+  CircuitCorner,
+  CircuitMapTelemetryResponse,
+  CircuitTrackPoint,
   ConstructorStandingRow,
   DriverLapSummary,
   DriverStandingRow,
@@ -18,6 +23,7 @@ import {
   OpenF1Driver,
   OpenF1DriverChampionship,
   OpenF1Lap,
+  OpenF1Location,
   OpenF1Meeting,
   OpenF1RaceControl,
   OpenF1Session,
@@ -165,22 +171,34 @@ async function fetchOpenF1RawQuery<T>(
   }
 
   const promise = enqueueRateLimited(async () => {
-    const response = await fetch(url, {
-      headers: { Accept: "application/json" },
-      next: { revalidate: ttlSeconds },
-      signal: AbortSignal.timeout(14000),
-    });
+    let attempt = 0;
+    while (attempt < 3) {
+      attempt += 1;
+      const response = await fetch(url, {
+        headers: { Accept: "application/json" },
+        next: { revalidate: ttlSeconds },
+        signal: AbortSignal.timeout(14000),
+      });
 
-    if (response.status === 404) {
-      return [] as T[];
+      if (response.status === 429 && attempt < 3) {
+        await sleep(1100 * attempt);
+        continue;
+      }
+
+      if (response.status === 404) {
+        memoryCache.set(url, { expiresAt: Date.now() + 60_000, data: [] });
+        return [] as T[];
+      }
+      if (!response.ok) {
+        throw new Error(`OpenF1 API error (${response.status}) for ${endpoint}`);
+      }
+      const json = (await response.json()) as unknown;
+      const rows = Array.isArray(json) ? (json as T[]) : [];
+      memoryCache.set(url, { expiresAt: Date.now() + ttlSeconds * 1000, data: rows });
+      return rows;
     }
-    if (!response.ok) {
-      throw new Error(`OpenF1 API error (${response.status}) for ${endpoint}`);
-    }
-    const json = (await response.json()) as unknown;
-    const rows = Array.isArray(json) ? (json as T[]) : [];
-    memoryCache.set(url, { expiresAt: Date.now() + ttlSeconds * 1000, data: rows });
-    return rows;
+
+    throw new Error(`OpenF1 API rate limited for ${endpoint}`);
   }).finally(() => {
     inflightRequests.delete(url);
   });
@@ -695,3 +713,385 @@ export async function getOverviewData(year: number) {
     telemetryPreview,
   };
 }
+
+/**
+ * Resolves a driver's target lap (requested or fastest valid timed lap) and fetches
+ * aligned `/v1/location` + `/v1/car_data` samples for that lap.
+ */
+async function fetchAlignedDriverLapSamples(
+  sessionKey: number,
+  driverNumber: number,
+  requestedLapNumber?: number
+): Promise<{
+  lap: OpenF1Lap;
+  samples: {
+    t: number;
+    x: number;
+    y: number;
+    speed: number;
+    throttle: number;
+    brake: number;
+    gear: number;
+    rpm: number;
+    drs: number | null;
+  }[];
+} | null> {
+  const laps = await fetchOpenF1<OpenF1Lap>(
+    "laps",
+    { session_key: sessionKey, driver_number: driverNumber },
+    300
+  );
+
+  const validLaps = laps.filter(
+    (l) => l.date_start && l.lap_duration && l.lap_duration > 0
+  );
+  if (validLaps.length === 0) return null;
+
+  let targetLap = requestedLapNumber
+    ? validLaps.find((l) => l.lap_number === requestedLapNumber)
+    : undefined;
+
+  if (!targetLap) {
+    targetLap = validLaps.reduce((fastest, curr) =>
+      (curr.lap_duration ?? Infinity) < (fastest.lap_duration ?? Infinity)
+        ? curr
+        : fastest
+    );
+  }
+
+  if (!targetLap.date_start || !targetLap.lap_duration) return null;
+
+  const startMs = new Date(targetLap.date_start).getTime();
+  const endMs = startMs + Math.ceil(targetLap.lap_duration * 1000) + 500;
+  const startIso = new Date(startMs).toISOString();
+  const endIso = new Date(endMs).toISOString();
+  const rawQuery = `session_key=${sessionKey}&driver_number=${driverNumber}&date>=${startIso}&date<=${endIso}`;
+
+  const [locationRows, carRows] = await Promise.all([
+    fetchOpenF1RawQuery<OpenF1Location>("location", rawQuery, 600),
+    fetchOpenF1RawQuery<OpenF1CarData>("car_data", rawQuery, 600),
+  ]);
+
+  if (locationRows.length < 12 || carRows.length < 12) return null;
+
+  const sortedLoc = [...locationRows]
+    .filter((l) => Number.isFinite(l.x) && Number.isFinite(l.y))
+    .sort((a, b) => new Date(a.date).getTime() - new Date(b.date).getTime());
+
+  // Filter rare (0,0) GPS/telemetry dropouts if the rest of the lap sits away from origin
+  const xs = sortedLoc.map((l) => l.x).sort((a, b) => a - b);
+  const ys = sortedLoc.map((l) => l.y).sort((a, b) => a - b);
+  const medX = xs[Math.floor(xs.length / 2)] ?? 0;
+  const medY = ys[Math.floor(ys.length / 2)] ?? 0;
+  const cleanLoc = sortedLoc.filter(
+    (l) => !(l.x === 0 && l.y === 0 && Math.hypot(medX, medY) > 500)
+  );
+
+  if (cleanLoc.length < 12) return null;
+
+  const sortedCar = [...carRows]
+    .map((c) => ({ ...c, t: new Date(c.date).getTime() }))
+    .sort((a, b) => a.t - b.t);
+
+  // Align car_data onto each location timestamp with linear interpolation for speed/throttle
+  let carIdx = 0;
+  const aligned = cleanLoc.map((loc) => {
+    const t = new Date(loc.date).getTime();
+    while (carIdx < sortedCar.length - 1 && sortedCar[carIdx + 1].t <= t) {
+      carIdx += 1;
+    }
+    const c0 = sortedCar[carIdx];
+    const c1 = sortedCar[Math.min(carIdx + 1, sortedCar.length - 1)];
+    const span = c1.t - c0.t;
+    const alpha = span > 0 ? Math.max(0, Math.min(1, (t - c0.t) / span)) : 0;
+    const nearest = alpha >= 0.5 ? c1 : c0;
+
+    return {
+      t,
+      x: loc.x,
+      y: loc.y,
+      speed: Math.round(c0.speed + (c1.speed - c0.speed) * alpha),
+      throttle: Math.round(c0.throttle + (c1.throttle - c0.throttle) * alpha),
+      brake: Math.max(c0.brake ?? 0, c1.brake ?? 0),
+      gear: nearest.n_gear ?? 0,
+      rpm: nearest.rpm ?? 0,
+      drs: nearest.drs ?? null,
+    };
+  });
+
+  return { lap: targetLap, samples: aligned };
+}
+
+/**
+ * Computes an interactive circuit corner map with normalized XY track path,
+ * braking zones, and corner apex speeds from OpenF1 `/v1/location` + `/v1/car_data`.
+ */
+export async function getDriverLapCircuitMap(
+  sessionKey: number,
+  driverNumber: number,
+  requestedLapNumber?: number,
+  compareDriverNumber?: number
+): Promise<CircuitMapTelemetryResponse | null> {
+  const primary = await fetchAlignedDriverLapSamples(
+    sessionKey,
+    driverNumber,
+    requestedLapNumber
+  );
+  if (!primary) return null;
+
+  const samples = primary.samples;
+  const viewW = 800;
+  const viewH = 480;
+  const pad = 42;
+
+  // Compute aspect-preserving bounding box (flipping Y so +Y North maps upward)
+  let minX = Infinity;
+  let maxX = -Infinity;
+  let minY = Infinity;
+  let maxY = -Infinity;
+  for (const s of samples) {
+    if (s.x < minX) minX = s.x;
+    if (s.x > maxX) maxX = s.x;
+    const fy = -s.y;
+    if (fy < minY) minY = fy;
+    if (fy > maxY) maxY = fy;
+  }
+
+  const spanX = Math.max(1, maxX - minX);
+  const spanY = Math.max(1, maxY - minY);
+  const scale = Math.min((viewW - pad * 2) / spanX, (viewH - pad * 2) / spanY);
+  const offsetX = (viewW - spanX * scale) / 2;
+  const offsetY = (viewH - spanY * scale) / 2;
+
+  const toNormalized = (x: number, y: number) => ({
+    nx: Number((offsetX + (x - minX) * scale).toFixed(2)),
+    ny: Number((offsetY + (-y - minY) * scale).toFixed(2)),
+  });
+
+  // Cumulative track distance in meters (OpenF1 XY coordinates are in decimeters)
+  let cumulativeDistMeters = 0;
+  const points: CircuitTrackPoint[] = samples.map((s, index) => {
+    if (index > 0) {
+      const prev = samples[index - 1];
+      cumulativeDistMeters += Math.hypot(s.x - prev.x, s.y - prev.y) / 10;
+    }
+    const { nx, ny } = toNormalized(s.x, s.y);
+    return {
+      index,
+      pct: Math.round((index / Math.max(1, samples.length - 1)) * 100),
+      x: s.x,
+      y: s.y,
+      nx,
+      ny,
+      speed: s.speed,
+      throttle: s.throttle,
+      brake: s.brake,
+      gear: s.gear,
+      rpm: s.rpm,
+      drs: s.drs,
+      distMeters: Math.round(cumulativeDistMeters),
+    };
+  });
+
+  // 1. Detect Braking Zones (bridge 1-sample brake dips when speed continues falling)
+  const isBraking = points.map((p) => p.brake >= 10);
+  for (let i = 1; i < isBraking.length - 1; i++) {
+    if (
+      !isBraking[i] &&
+      isBraking[i - 1] &&
+      isBraking[i + 1] &&
+      points[i + 1].speed <= points[i - 1].speed
+    ) {
+      isBraking[i] = true;
+    }
+  }
+
+  const brakingZones: CircuitBrakingZone[] = [];
+  let zoneStart = -1;
+  for (let i = 0; i <= points.length; i++) {
+    const active = i < points.length && isBraking[i];
+    if (active && zoneStart === -1) {
+      zoneStart = i;
+    } else if (!active && zoneStart !== -1) {
+      const zoneEnd = i - 1;
+      const preStart = Math.max(0, zoneStart - 3);
+      const postEnd = Math.min(points.length - 1, zoneEnd + 2);
+
+      let entrySpeed = 0;
+      for (let j = preStart; j <= zoneStart; j++) {
+        entrySpeed = Math.max(entrySpeed, points[j].speed);
+      }
+
+      let minSpeed = Infinity;
+      let peakBrake = 0;
+      for (let j = zoneStart; j <= postEnd; j++) {
+        if (points[j].speed < minSpeed) minSpeed = points[j].speed;
+        if (j <= zoneEnd && points[j].brake > peakBrake) peakBrake = points[j].brake;
+      }
+
+      const speedDelta = Math.max(0, entrySpeed - minSpeed);
+      if (speedDelta >= 12 || (peakBrake >= 50 && speedDelta >= 6)) {
+        const startMs = samples[zoneStart].t;
+        const endMs = samples[zoneEnd].t;
+        const durationSec = Math.max(0.27, Number(((endMs - startMs) / 1000).toFixed(2)));
+        const distanceMeters = Math.max(
+          15,
+          points[zoneEnd].distMeters - points[zoneStart].distMeters
+        );
+
+        brakingZones.push({
+          id: `B${brakingZones.length + 1}`,
+          startIndex: zoneStart,
+          endIndex: zoneEnd,
+          entrySpeed,
+          minSpeed: Number.isFinite(minSpeed) ? minSpeed : entrySpeed,
+          speedDelta,
+          peakBrake,
+          durationSec,
+          distanceMeters,
+          entryPct: points[zoneStart].pct,
+          cornerLabel: null,
+        });
+      }
+      zoneStart = -1;
+    }
+  }
+
+  // 2. Detect Corner Apexes (local speed minima with meaningful deceleration prominence)
+  interface RawApex {
+    index: number;
+    speed: number;
+  }
+  const rawApexes: RawApex[] = [];
+  for (let i = 2; i < points.length - 2; i++) {
+    const s = points[i].speed;
+    if (s <= points[i - 1].speed && s <= points[i + 1].speed) {
+      let peakBefore = s;
+      let peakAfter = s;
+      for (let j = Math.max(0, i - 10); j < i; j++) {
+        peakBefore = Math.max(peakBefore, points[j].speed);
+      }
+      for (let j = i + 1; j <= Math.min(points.length - 1, i + 10); j++) {
+        peakAfter = Math.max(peakAfter, points[j].speed);
+      }
+
+      const dropBefore = peakBefore - s;
+      const riseAfter = peakAfter - s;
+      const insideBrake = isBraking[i] || isBraking[i - 1] || isBraking[i - 2];
+
+      if (
+        (dropBefore >= 10 && riseAfter >= 6) ||
+        (dropBefore >= 16 && riseAfter >= 3) ||
+        (insideBrake && dropBefore >= 8)
+      ) {
+        const prev = rawApexes[rawApexes.length - 1];
+        if (!prev || i - prev.index >= 4) {
+          rawApexes.push({ index: i, speed: s });
+        } else if (s < prev.speed) {
+          rawApexes[rawApexes.length - 1] = { index: i, speed: s };
+        }
+      }
+    }
+  }
+
+  const corners: CircuitCorner[] = rawApexes.map((apex, idx) => {
+    const turnNumber = idx + 1;
+    const label = `T${turnNumber}`;
+    const p = points[apex.index];
+
+    let entrySpeed = p.speed;
+    for (let j = Math.max(0, apex.index - 8); j < apex.index; j++) {
+      entrySpeed = Math.max(entrySpeed, points[j].speed);
+    }
+
+    let exitSpeed = p.speed;
+    for (let j = apex.index + 1; j <= Math.min(points.length - 1, apex.index + 8); j++) {
+      exitSpeed = Math.max(exitSpeed, points[j].speed);
+    }
+
+    let minGear = p.gear || 8;
+    let maxBrake = p.brake;
+    for (
+      let j = Math.max(0, apex.index - 2);
+      j <= Math.min(points.length - 1, apex.index + 2);
+      j++
+    ) {
+      if (points[j].gear > 0 && points[j].gear < minGear) minGear = points[j].gear;
+      if (points[j].brake > maxBrake) maxBrake = points[j].brake;
+    }
+
+    const linkedZone = brakingZones.find(
+      (bz) =>
+        apex.index >= bz.startIndex &&
+        apex.index <= bz.endIndex + 6 &&
+        bz.cornerLabel === null
+    );
+    if (linkedZone) {
+      linkedZone.cornerLabel = label;
+      if (linkedZone.peakBrake > maxBrake) {
+        maxBrake = linkedZone.peakBrake;
+      }
+    }
+
+    const cornerClass: CircuitCorner["cornerClass"] =
+      p.speed < 115 ? "Slow" : p.speed <= 185 ? "Medium" : "Fast";
+
+    return {
+      id: `corner-${turnNumber}`,
+      turnNumber,
+      label,
+      pointIndex: apex.index,
+      pct: p.pct,
+      nx: p.nx,
+      ny: p.ny,
+      apexSpeed: p.speed,
+      entrySpeed,
+      exitSpeed,
+      minGear,
+      maxBrake,
+      brakingZoneId: linkedZone?.id ?? null,
+      cornerClass,
+    };
+  });
+
+  // 3. Optional comparison driver lap mapped into the exact same normalized coordinate box
+  let comparePoints: CircuitComparePoint[] | null = null;
+  let compareLapNumber: number | null = null;
+  let compareLapDuration: number | null = null;
+
+  if (compareDriverNumber && compareDriverNumber !== driverNumber) {
+    const compare = await fetchAlignedDriverLapSamples(sessionKey, compareDriverNumber);
+    if (compare) {
+      compareLapNumber = compare.lap.lap_number;
+      compareLapDuration = compare.lap.lap_duration;
+      comparePoints = compare.samples.map((s, idx) => {
+        const { nx, ny } = toNormalized(s.x, s.y);
+        return {
+          nx,
+          ny,
+          speed: s.speed,
+          throttle: s.throttle,
+          brake: s.brake,
+          gear: s.gear,
+          pct: Math.round((idx / Math.max(1, compare.samples.length - 1)) * 100),
+        };
+      });
+    }
+  }
+
+  return {
+    sessionKey,
+    driverNumber,
+    compareDriverNumber: comparePoints ? compareDriverNumber ?? null : null,
+    lapNumber: primary.lap.lap_number,
+    compareLapNumber,
+    lapDuration: primary.lap.lap_duration,
+    compareLapDuration,
+    trackLengthMeters: Math.round(cumulativeDistMeters),
+    points,
+    comparePoints,
+    brakingZones,
+    corners,
+  };
+}
+

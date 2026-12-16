@@ -15,6 +15,7 @@ import {
   Wind,
 } from "lucide-react";
 import { CarTelemetryTrace } from "@/components/CarTelemetryTrace";
+import { CircuitCornerMap } from "@/components/CircuitCornerMap";
 import { DriverAvatar } from "@/components/DriverAvatar";
 import { LapTimeChart } from "@/components/LapTimeChart";
 import { SpeedComparisonChart } from "@/components/SpeedComparisonChart";
@@ -303,6 +304,15 @@ export function TelemetryWorkspace({
         <SpeedComparisonChart drivers={bundle.drivers} />
         <LapTimeChart drivers={bundle.drivers} />
       </div>
+
+      {/* Interactive Circuit Corner & Braking Map (/v1/location + /v1/car_data) */}
+      {activeSessionKey > 0 && bundle.drivers.length > 0 && (
+        <CircuitCornerMap
+          sessionKey={activeSessionKey}
+          drivers={bundle.drivers}
+          circuitName={bundle.session?.circuit_short_name}
+        />
+      )}
 
       {/* High-Frequency Car Telemetry Trace (/v1/car_data) */}
       {activeSessionKey > 0 && bundle.drivers.length > 0 && (

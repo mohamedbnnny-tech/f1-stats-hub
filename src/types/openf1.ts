@@ -232,3 +232,86 @@ export interface CarTelemetryTraceResponse {
     drs: number | null;
   }[];
 }
+
+export interface OpenF1Location {
+  date: string;
+  session_key: number;
+  meeting_key: number;
+  driver_number: number;
+  x: number;
+  y: number;
+  z: number;
+}
+
+export interface CircuitTrackPoint {
+  index: number;
+  pct: number;
+  x: number;
+  y: number;
+  nx: number;
+  ny: number;
+  speed: number;
+  throttle: number;
+  brake: number;
+  gear: number;
+  rpm: number;
+  drs: number | null;
+  distMeters: number;
+}
+
+export interface CircuitBrakingZone {
+  id: string;
+  startIndex: number;
+  endIndex: number;
+  entrySpeed: number;
+  minSpeed: number;
+  speedDelta: number;
+  peakBrake: number;
+  durationSec: number;
+  distanceMeters: number;
+  entryPct: number;
+  cornerLabel: string | null;
+}
+
+export interface CircuitCorner {
+  id: string;
+  turnNumber: number;
+  label: string;
+  pointIndex: number;
+  pct: number;
+  nx: number;
+  ny: number;
+  apexSpeed: number;
+  entrySpeed: number;
+  exitSpeed: number;
+  minGear: number;
+  maxBrake: number;
+  brakingZoneId: string | null;
+  cornerClass: "Slow" | "Medium" | "Fast";
+}
+
+export interface CircuitComparePoint {
+  nx: number;
+  ny: number;
+  speed: number;
+  throttle: number;
+  brake: number;
+  gear: number;
+  pct: number;
+}
+
+export interface CircuitMapTelemetryResponse {
+  sessionKey: number;
+  driverNumber: number;
+  compareDriverNumber: number | null;
+  lapNumber: number;
+  compareLapNumber: number | null;
+  lapDuration: number | null;
+  compareLapDuration: number | null;
+  trackLengthMeters: number;
+  points: CircuitTrackPoint[];
+  comparePoints: CircuitComparePoint[] | null;
+  brakingZones: CircuitBrakingZone[];
+  corners: CircuitCorner[];
+}
+

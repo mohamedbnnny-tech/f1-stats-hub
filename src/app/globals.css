@@ -49,59 +49,6 @@ body {
   );
 }
 
-@keyframes f1TrackPulse {
-  0% {
-    stroke-dashoffset: 0;
-  }
-  100% {
-    stroke-dashoffset: -2510;
-  }
-}
-
-@keyframes f1OrbFloatRed {
-  0%,
-  100% {
-    transform: translate3d(0, 0, 0) scale(1);
-    opacity: 0.9;
-  }
-  50% {
-    transform: translate3d(60px, 35px, 0) scale(1.12);
-    opacity: 1;
-  }
-}
-
-@keyframes f1OrbFloatBlue {
-  0%,
-  100% {
-    transform: translate3d(0, 0, 0) scale(1);
-    opacity: 0.8;
-  }
-  50% {
-    transform: translate3d(-55px, -40px, 0) scale(1.1);
-    opacity: 1;
-  }
-}
-
-.f1-track-pulse {
-  animation: f1TrackPulse 14s linear infinite;
-}
-
-.f1-ambient-orb-red {
-  animation: f1OrbFloatRed 16s ease-in-out infinite;
-}
-
-.f1-ambient-orb-blue {
-  animation: f1OrbFloatBlue 20s ease-in-out infinite;
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .f1-track-pulse,
-  .f1-ambient-orb-red,
-  .f1-ambient-orb-blue {
-    animation: none;
-  }
-}
-
 /* Enforce tabular numerals on all timing & telemetry readouts */
 .tabular-nums {
   font-variant-numeric: tabular-nums;

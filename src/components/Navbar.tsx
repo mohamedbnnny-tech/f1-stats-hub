@@ -40,22 +40,19 @@ export function Navbar() {
         {/* Brand mark */}
         <Link
           href={buildHref("/")}
-          className="group flex items-center gap-3 focus:outline-none"
+          className="group flex shrink-0 items-center gap-3 focus:outline-none"
         >
-          <div className="relative flex h-9 w-11 items-center justify-center overflow-hidden rounded-md border border-[#e10600]/60 bg-[#e10600]/15 shadow-[0_0_20px_rgba(225,6,0,0.25)] transition group-hover:bg-[#e10600]/25">
-            <span className="font-mono text-sm font-black italic tracking-tighter text-white">
-              F1
-            </span>
-            <span className="absolute right-0 top-0 h-full w-1 bg-[#e10600]" />
+          <div className="relative flex h-10 w-12 shrink-0 items-center justify-center overflow-hidden rounded-lg border border-white/15 bg-white shadow-[0_0_20px_rgba(225,6,0,0.2)] transition group-hover:border-[#e10600]/60">
+            {/* eslint-disable-next-line @next/next/no-img-element */}
+            <img
+              src="/assets/aistudio/image_5cab0cd6.png"
+              alt="FormulaRank Race Tracker logo"
+              className="h-full w-full scale-[1.45] object-contain"
+            />
           </div>
-          <div className="flex flex-col">
-            <span className="text-sm font-bold uppercase tracking-[0.16em] text-white">
-              Stats <span className="text-[#e10600]">Hub</span>
-            </span>
-            <span className="font-mono text-[10px] uppercase tracking-widest text-zinc-400">
-              OpenF1 Telemetry
-            </span>
-          </div>
+          <span className="whitespace-nowrap text-base font-bold tracking-tight text-white">
+            Formula<span className="text-[#e10600]">Rank</span>
+          </span>
         </Link>
 
         {/* Desktop navigation */}

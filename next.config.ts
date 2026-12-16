@@ -6,6 +6,7 @@ import type { NextConfig } from "next";
  * served from media.formula1.com.
  */
 const nextConfig: NextConfig = {
+  output: "standalone",
   images: {
     remotePatterns: [
       {
