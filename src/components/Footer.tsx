@@ -5,7 +5,7 @@ import Link from "next/link";
  */
 export function Footer() {
   return (
-    <footer className="mt-auto border-t border-[#242936] bg-[#090b0f]/95">
+    <footer className="relative z-10 mt-auto border-t border-[#242936] bg-[#090b0f]/95">
       <div className="mx-auto flex max-w-7xl flex-col gap-4 px-4 py-6 text-xs text-zinc-400 sm:flex-row sm:items-center sm:justify-between sm:px-6 lg:px-8">
         <div className="flex flex-wrap items-center gap-2">
           <span className="inline-block h-2 w-2 rounded-full bg-[#e10600]" />
